@@ -1,0 +1,8 @@
+# Default ignored files
+/shelf/
+/.idea
+# Markdown personal settings
+/markdown.xml
+# Editor-based HTTP Client requests
+/httpRequests/
+/localprompts
