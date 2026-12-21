@@ -1,0 +1,52 @@
+package com.agentplatform.customersupport.api;
+
+import com.agentplatform.customersupport.domain.Order;
+import com.agentplatform.customersupport.domain.Product;
+import com.agentplatform.customersupport.repository.*;
+import com.agentplatform.customersupport.service.SupportWorkflowService;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
+import org.springframework.context.annotation.Import;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.web.servlet.MockMvc;
+import java.time.Instant;
+import java.util.Optional;
+import static com.agentplatform.customersupport.domain.Statuses.*;
+import static org.mockito.Mockito.*;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
+
+@WebMvcTest(OrderController.class)
+@Import(ApiExceptionHandler.class)
+class OrderControllerTest {
+    @Autowired MockMvc mvc;
+    @MockitoBean SupportWorkflowService workflow;
+    @MockitoBean OrderRepository orders;
+    @MockitoBean ShipmentRepository shipments;
+    @MockitoBean ReturnRequestRepository returns;
+    @MockitoBean RefundRepository refunds;
+    @MockitoBean StatusHistoryRepository histories;
+
+    @Test void missingOrderMapsTo404() throws Exception {
+        when(orders.findByOrderNumber("ORD-UNKNOWN")).thenReturn(Optional.empty());
+        mvc.perform(get("/api/orders/ORD-UNKNOWN"))
+                .andExpect(status().isNotFound()).andExpect(jsonPath("$.code").value("NOT_FOUND"));
+    }
+
+    @Test void invalidOrderStatusMapsTo400() throws Exception {
+        Order order=new Order("ORD-1",new Product("S1","Item",ProductType.APPAREL,false),Instant.EPOCH);
+        when(orders.findByOrderNumber("ORD-1")).thenReturn(Optional.of(order));
+        mvc.perform(patch("/api/orders/ORD-1/status").contentType("application/json").content("{\"status\":\"NOPE\"}"))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("INVALID_REQUEST"));
+        verifyNoInteractions(workflow);
+    }
+
+    @Test void rejectedBusinessTransitionMapsTo409() throws Exception {
+        Order order=new Order("ORD-2",new Product("S2","Item",ProductType.APPAREL,false),Instant.EPOCH);
+        when(orders.findByOrderNumber("ORD-2")).thenReturn(Optional.of(order));
+        doThrow(new IllegalStateException("Invalid order transition" )).when(workflow).transitionOrder(order.getId(),OrderStatus.CANCELLED);
+        mvc.perform(patch("/api/orders/ORD-2/status").contentType("application/json").content("{\"status\":\"CANCELLED\"}"))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("BUSINESS_CONFLICT"));
+    }
+}

@@ -32,3 +32,13 @@ These decisions were provided for Phase 1.2 and are recorded for review with its
 **Decision:** Configure database timestamps and application date/time handling consistently for UTC in the local setup.  
 **Rationale:** Keeps persisted and calculated policy times unambiguous across the application.
 
+## Return policy rules for Phase 1
+
+**Decision:** Use the policy at `docs/policies/return-policy.docx` as the source for deterministic backend rules: ELECTRONICS and APPAREL have 30 calendar days; PERSONAL_CARE has 14 calendar days; FINAL SALE is ineligible for standard returns. Delivery date is UTC day zero and the deadline is inclusive. Product condition is not tracked. DAMAGED and DEFECTIVE are reasons only and do not create an exception or extend eligibility in Phase 1.
+**Rationale:** This matches the documented policy and keeps exception verification outside the initial workflow.
+
+## Refund lifecycle naming and timing
+
+**Decision:** Create a refund with `REFUND_INITIATED` after return approval, then simulate `REFUND_SUCCESS` or terminal `REFUND_FAILED`. The policy's up-to-five-business-day period is explanatory; Phase 1 does not calculate business days or schedule refund transitions.
+**Rationale:** Keeps the statuses aligned with the policy while respecting the no-payment-integration and no-retry scope.
+

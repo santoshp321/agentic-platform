@@ -10,7 +10,7 @@ The project favors understandable, incremental learning over production-scale in
 
 | Phase | Objective | High-level deliverables | Dependencies | Status |
 |---|---|---|---|---|
-| 1. Customer Support | Establish a minimal application with order, shipment, return, and refund workflows | Approved architecture and policy; local backend/database; business rules and APIs; minimal frontend; verified workflows | Project foundation | In progress: iteration 1.2, planning |
+| 1. Customer Support | Establish a minimal application with order, shipment, return, and refund workflows | Approved architecture and policy; local backend/database; business rules and APIs; minimal frontend; verified workflows | Project foundation | In progress: iteration 1.5, planning |
 | 2. AI Customer Support Agent | Add an AI agent that can assist with support workflows and use the return policy as a knowledge source | Agent service and RAG learning deliverables | Phase 1 stable workflows; policy document | Not started |
 | 3. AI-assisted SRE | Explore monitoring and agent-assisted investigation for the applications | SRE learning application and incident investigation workflows | Applications and observable workflows from earlier phases | Not started |
 
@@ -19,8 +19,8 @@ Future phase details will be refined when their prerequisites and learning goals
 ## Current position
 
 Current phase: **Phase 1 — Customer Support**  
-Current iteration: **1.2 — Backend and database foundation**  
-Status: **Planning; Phase 1.1 approved**
+Current iteration: **1.5 — React frontend**
+Status: **Planning; iterations 1.1–1.4 complete**
 
 Iteration completion is based on its documented acceptance criteria and review, not merely on producing files or code. Update this plan when an iteration is reviewed and accepted.
 

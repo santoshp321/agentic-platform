@@ -1,0 +1,52 @@
+# REST API Proposal for Phase 1.4
+
+Status: proposed for review. No API implementation has started.
+
+## Conventions
+
+- Base path: `/api`
+- Identify orders by generated `orderNumber`; no authentication.
+- Use JSON and UTC ISO-8601 timestamps.
+- Controllers delegate to the Phase 1.3 application/workflow service. Clients cannot directly set arbitrary statuses.
+- Return `400` for malformed or invalid request data, `404` for missing resources, and `409` for rejected business transitions or ineligible/duplicate return requests.
+- Successful reads return `200`; successful creates return `201`; successful status transitions return `200`.
+
+## Proposed endpoints
+
+| Method and path | Purpose | Request | Success |
+|---|---|---|---|
+| `GET /orders/{orderNumber}` | Retrieve order, product, shipment, return and refund summary when present | — | `200` order view |
+| `PATCH /orders/{orderNumber}/status` | Request an order lifecycle transition. The backend coordinates related shipment changes when required. | `{ "status": "IN_PROGRESS" }`, `SHIPPED`, `DELIVERED`, or `CANCELLED` | `200` updated order/shipment view |
+| `GET /orders/{orderNumber}/return-eligibility` | Check current deterministic policy eligibility | — | `200` with `eligible`, deadline when known, and reason code/message |
+| `POST /orders/{orderNumber}/returns` | Request a return | `{ "reason": "CHANGED_MIND", "description": "..." }` | `201` return view |
+| `PATCH /returns/{returnId}/status` | Simulate the subsequent return decision. Approval creates an initiated refund. | `{ "status": "APPROVED" }` or `{ "status": "REJECTED" }` | `200` return/refund view |
+| `PATCH /refunds/{refundId}/status` | Simulate terminal refund outcome | `{ "status": "REFUND_SUCCESS" }` or `{ "status": "REFUND_FAILED" }` | `200` refund view |
+
+## Domain lifecycle references
+
+The authoritative entity lifecycles, valid transitions, and transition conditions are defined in `docs/architecture/domain-and-lifecycles.md`.
+
+The API layer must enforce those existing rules and must not introduce alternative lifecycle definitions.
+
+The `PATCH /orders/{orderNumber}/status` endpoint is the single client-facing entry point for order progression. It delegates to the application/workflow service, which coordinates the relevant Order and Shipment domain operations when a transition affects both entities.
+
+Order and Shipment retain responsibility for validating their respective state transitions. Related state changes and their history records must be persisted atomically.
+
+Clients cannot independently update shipment status.
+
+## Response and validation details
+
+The order view includes current statuses, creation and delivery timestamps, product summary, return/refund details if present, and ordered status-history entries.
+
+Eligibility responses include a stable machine-readable reason code and a customer-readable explanation. Example reason codes include `NOT_DELIVERED`, `FINAL_SALE`, and `WINDOW_EXPIRED`.
+
+Status endpoints accept only the target status for the relevant operation. The backend validates transitions against the lifecycle and returns a business conflict for invalid transitions.
+
+The return request endpoint independently evaluates eligibility before creating a return. The eligibility GET endpoint is informational and does not guarantee that a subsequent return request will succeed.
+
+## Decisions for review
+
+1. Approve the consolidated status route and remaining route shapes/HTTP conventions.
+2. Confirm `description` is optional for every return reason. The policy asks for a description in the DAMAGED/DEFECTIVE case but does not explicitly state it is mandatory; this proposal treats it as optional stored context.
+3. Confirm eligibility responses should include a stable reason code as well as a customer-readable explanation.
+4. Confirm 404/409 split: missing order/resource is `404`; invalid transition, duplicate request, or ineligible return is `409`.

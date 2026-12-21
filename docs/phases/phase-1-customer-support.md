@@ -26,27 +26,27 @@ Constraints: one product and exactly one unit per order; no login/customer manag
 - **Deliverables:** Backend Maven project skeleton and local configuration; PostgreSQL Compose file; concise local run/configuration documentation; decision record for schema generation and local startup.
 - **Acceptance:** Backend builds and starts on Java 21; PostgreSQL starts through Compose; backend connects to it; Hibernate can create/update the initial empty schema; timestamp configuration uses UTC consistently; no workflow/API or sample data is introduced.
 - **Verification/testing:** Verify Maven build, PostgreSQL startup, backend startup and database connection, and Hibernate schema generation. No broad test suite or business tests in this foundation iteration.
-- **Status:** Proposed scope awaiting review; 1.1 approved.
+- **Status:** Complete. User verified `mvn clean install`; startup logs confirm PostgreSQL 18.7 connection, JPA initialization, and clean application startup/shutdown. No entities exist yet, so Hibernate had no tables to create/update. This is expected for the empty foundation; entity/schema generation will be exercised when the domain model is implemented.
 
 ### 1.3 Business logic and state transitions
 
 - **Objective/outcome:** Enforce lifecycle and return-policy rules in backend domain workflows.
-- **Scope/tasks:** Implement order/shipment transitions, atomic delivery synchronization, cancellation, deterministic eligibility, return decision changes, and simulated refund outcomes with histories.
-- **Technical decisions/dependencies:** Depends on 1.2 and an approved detailed policy document. Policy boundary and condition rules must be explicit.
-- **Deliverables:** Business workflows and focused tests for important rules and transitions.
-- **Acceptance:** Invalid transitions and ineligible requests are rejected; valid transitions and history are recorded; delivery updates shipment and order atomically.
-- **Verification/testing:** Focused tests for transition guards, date-window boundaries, uniqueness, and transactional delivery synchronization.
-- **Status:** Not started.
+- **Scope/tasks:** Implement order/shipment transitions, atomic delivery synchronization, cancellation, deterministic return eligibility, return decision changes, and simulated refund outcomes with histories. Add six sample products: two per product type. For ELECTRONICS and APPAREL, include one standard and one FINAL SALE product; for PERSONAL_CARE, include two standard products (opened/unopened condition is not tracked). Add only the workflow data needed to exercise the domain behavior.
+- **Technical decisions/dependencies:** Depends on 1.2 and the policy in `docs/policies/return-policy.docx`. Standard windows are 30 calendar days for ELECTRONICS and APPAREL, and 14 calendar days for PERSONAL_CARE. Delivery date is UTC day zero and the final day is inclusive. FINAL SALE products are ineligible for standard returns. Product condition is not tracked; personal-care items are eligible within the window regardless of opened/unopened condition. DAMAGED and DEFECTIVE are request reasons only and do not change the window or eligibility. Each eligible delivered order can have one return. Approval/rejection is a subsequent simulated status change. An approved return creates one refund with initial status `REFUND_INITIATED`; it then transitions to `REFUND_SUCCESS` or terminal `REFUND_FAILED`. The policy's five-business-day refund period is explanatory; Phase 1 does not calculate business days or schedule processing. No return/reason-based exception or verification workflow is implemented.
+- **Deliverables:** Domain entities and repositories; status transition/business services; sample data for local workflows; focused business-rule tests; updated architecture/policy mapping.
+- **Acceptance:** Valid and invalid transitions behave as documented; return eligibility matches policy boundaries; one-return-per-order is enforced; every Order, Shipment, Return, and Refund state creation/change has UTC history; shipment delivery atomically updates the order; refund is created only following return approval.
+- **Verification/testing:** Focused tests for transition guards, product/final-sale rules, UTC inclusive date boundaries, one-return constraint, status histories, and transactional delivery synchronization. Verify sample data supports an end-to-end domain workflow.
+- **Status:** Complete. User verified `mvn clean test` passes with seven focused tests. Coverage includes return-window boundaries, final-sale exclusion, invalid order transitions, delivery synchronization/history, refund creation after approval, and terminal refund failure.
 
 ### 1.4 REST APIs
 
-- **Objective/outcome:** Expose approved support workflows through a small REST API.
-- **Scope/tasks:** Define and implement endpoints and request/response validation for lookup, statuses, cancellation, returns, and refund status.
-- **Technical decisions/dependencies:** Depends on 1.3. Agree API shapes and error conventions before coding this iteration.
-- **Deliverables:** API implementation and concise API usage documentation.
-- **Acceptance:** Required workflows can be performed through the API; validation and business errors are understandable and consistent.
-- **Verification/testing:** Focused API tests for representative success, validation, and rejected-transition cases.
-- **Status:** Not started.
+- **Objective/outcome:** Expose approved support and simulation workflows through a small REST API.
+- **Scope/tasks:** Agree endpoint paths, payloads, responses, and errors; implement order lookup/status retrieval, cancellation, simulated order/shipment progression, return eligibility/request/decision, and refund status/outcome. Controllers call the 1.3 business service.
+- **Technical decisions/dependencies:** Depends on 1.3. No authentication. Lookup by generated order number. API timestamps use UTC ISO-8601. Endpoint and error contract must be approved before implementation.
+- **Deliverables:** REST controllers, request/response types, validation/error mapping, and concise API usage documentation.
+- **Acceptance:** Agreed flows are callable over HTTP; invalid inputs and business transitions return consistent understandable errors; API does not bypass domain rules.
+- **Verification/testing:** Focused API tests for success, missing order, invalid payload, ineligible return, and rejected transition; verify app starts as a web application.
+- **Status:** Complete. User verified `mvn clean test` passes after adding focused HTTP tests for invalid input (`400`), missing resources (`404`), and rejected business transitions (`409`).
 
 ### 1.5 React frontend
 
@@ -56,7 +56,7 @@ Constraints: one product and exactly one unit per order; no login/customer manag
 - **Deliverables:** Frontend app integrated with the backend API.
 - **Acceptance:** A user can complete the supported flows locally with clear status and error feedback.
 - **Verification/testing:** Focused component or workflow checks appropriate to the chosen implementation; manually verify the local user flows.
-- **Status:** Not started.
+- **Status:** Planning; 1.4 complete.
 
 ### 1.6 Integration and workflow verification
 
