@@ -20,13 +20,13 @@ Constraints: one product and exactly one unit per order; no login/customer manag
 
 ### 1.2 Backend and database foundation
 
-- **Objective/outcome:** Establish a runnable backend and local persistence foundation.
-- **Scope/tasks:** Create Java/Spring Boot backend skeleton and local PostgreSQL Compose setup; configure persistence and UTC handling; add the approved initial persistence model.
-- **Technical decisions/dependencies:** Depends on approved 1.1. Database schema/migration and development setup details must be decided and documented before implementation.
-- **Deliverables:** Backend project, local database configuration, persistence foundation.
-- **Acceptance:** Backend starts locally and connects to the local database; documented persistence assumptions are reflected in implementation.
-- **Verification/testing:** Focused startup/persistence verification and tests only where needed to establish the foundation.
-- **Status:** Planning; 1.1 approved.
+- **Objective/outcome:** Establish a runnable backend and local PostgreSQL persistence foundation.
+- **Scope/tasks:** Create a Java 21 / Spring Boot Maven backend skeleton; add local PostgreSQL-only Docker Compose configuration; configure a straightforward local datasource, Hibernate `ddl-auto=update`, and UTC handling. Use the existing SDKMAN Java `21.0.11-tem` installation. Keep the database initially empty.
+- **Technical decisions/dependencies:** Depends on approved 1.1. No Flyway or versioned SQL migrations. Choose a current stable PostgreSQL image compatible with the selected Spring Boot/JDBC setup and Docker. Run backend separately via IDE or command line; frontend is also separate when introduced. Do not add business workflows, REST APIs, seed data, or unnecessary infrastructure/dependencies.
+- **Deliverables:** Backend Maven project skeleton and local configuration; PostgreSQL Compose file; concise local run/configuration documentation; decision record for schema generation and local startup.
+- **Acceptance:** Backend builds and starts on Java 21; PostgreSQL starts through Compose; backend connects to it; Hibernate can create/update the initial empty schema; timestamp configuration uses UTC consistently; no workflow/API or sample data is introduced.
+- **Verification/testing:** Verify Maven build, PostgreSQL startup, backend startup and database connection, and Hibernate schema generation. No broad test suite or business tests in this foundation iteration.
+- **Status:** Proposed scope awaiting review; 1.1 approved.
 
 ### 1.3 Business logic and state transitions
 
