@@ -7,6 +7,7 @@ import java.util.List;
 public final class ApiModels {
     private ApiModels() {}
     public record StatusChange(String status) {}
+    public record CreateOrderBody(String productSku) {}
     public record ReturnRequestBody(String reason, String description) {}
     public record EligibilityView(boolean eligible, LocalDate deadline, String reasonCode, String message) {}
     public record HistoryView(String previousStatus, String newStatus, Instant changedAt) {}

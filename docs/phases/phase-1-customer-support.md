@@ -41,7 +41,7 @@ Constraints: one product and exactly one unit per order; no login/customer manag
 ### 1.4 REST APIs
 
 - **Objective/outcome:** Expose approved support and simulation workflows through a small REST API.
-- **Scope/tasks:** Agree endpoint paths, payloads, responses, and errors; implement order lookup/status retrieval, cancellation, simulated order/shipment progression, return eligibility/request/decision, and refund status/outcome. Controllers call the 1.3 business service.
+- **Scope/tasks:** Agree endpoint paths, payloads, responses, and errors; implement product listing and one-unit order creation, order lookup/status retrieval, cancellation, simulated order/shipment progression, return eligibility/request/decision, and refund status/outcome. Controllers call the 1.3 business service.
 - **Technical decisions/dependencies:** Depends on 1.3. No authentication. Lookup by generated order number. API timestamps use UTC ISO-8601. Endpoint and error contract must be approved before implementation.
 - **Deliverables:** REST controllers, request/response types, validation/error mapping, and concise API usage documentation.
 - **Acceptance:** Agreed flows are callable over HTTP; invalid inputs and business transitions return consistent understandable errors; API does not bypass domain rules.
@@ -50,13 +50,13 @@ Constraints: one product and exactly one unit per order; no login/customer manag
 
 ### 1.5 React frontend
 
-- **Objective/outcome:** Provide a minimal functional interface for the agreed support workflows.
-- **Scope/tasks:** Build the Vite React/TypeScript app with order-number lookup, status display, cancellation, eligibility/request flow, and refund status display.
-- **Technical decisions/dependencies:** Depends on the API contract from 1.4. No images or elaborate styling.
-- **Deliverables:** Frontend app integrated with the backend API.
-- **Acceptance:** A user can complete the supported flows locally with clear status and error feedback.
-- **Verification/testing:** Focused component or workflow checks appropriate to the chosen implementation; manually verify the local user flows.
-- **Status:** Planning; 1.4 complete.
+- **Objective/outcome:** Provide a minimal functional interface for the approved support and simulated workflow API.
+- **Scope/tasks:** Create the React/TypeScript/Vite app. Support product selection and one-unit order creation, order-number lookup; show order, shipment, product, return, refund, and status history; show return eligibility/deadline/reason; request a return; simulate order progression, return approval/rejection, and refund success/failure through status endpoints. Display validation and business errors clearly.
+- **Technical decisions/dependencies:** Depends on the 1.4 API contract. Proposed local setup uses npm and Vite's development proxy to forward `/api` to the Spring Boot backend, avoiding a separate CORS setup. Keep styling minimal; no images, authentication, or unrelated frontend libraries.
+- **Deliverables:** Frontend project, API client and workflow UI, concise frontend run instructions.
+- **Acceptance:** User can find the seeded order by number and operate the supported local workflows through the UI; loading, empty, success, and error states are understandable; frontend uses only the approved API contract.
+- **Verification/testing:** Build the frontend and manually verify lookup, valid/invalid status transitions, eligibility and return request, return decision, and refund outcomes against a running backend. Add focused automated UI tests only if useful without introducing disproportionate test infrastructure.
+- **Status:** Complete. User confirmed the frontend and backend workflows work as expected; frontend production build passed.
 
 ### 1.6 Integration and workflow verification
 
@@ -66,7 +66,7 @@ Constraints: one product and exactly one unit per order; no login/customer manag
 - **Deliverables:** Verified local workflow, concise run instructions, updated documentation and status.
 - **Acceptance:** Agreed end-to-end workflows work; docs match actual behavior; known limitations and deviations are recorded.
 - **Verification/testing:** Manual end-to-end workflow verification plus focused automated checks already established in earlier iterations.
-- **Status:** Not started.
+- **Status:** Complete. User confirmed the integrated local workflows work as expected.
 
 ## Documentation workflow
 

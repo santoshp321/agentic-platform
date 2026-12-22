@@ -27,6 +27,7 @@ class OrderControllerTest {
     @MockitoBean ReturnRequestRepository returns;
     @MockitoBean RefundRepository refunds;
     @MockitoBean StatusHistoryRepository histories;
+    @MockitoBean ProductRepository products;
 
     @Test void missingOrderMapsTo404() throws Exception {
         when(orders.findByOrderNumber("ORD-UNKNOWN")).thenReturn(Optional.empty());

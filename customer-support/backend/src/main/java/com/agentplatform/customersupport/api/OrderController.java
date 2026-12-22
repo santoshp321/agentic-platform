@@ -19,10 +19,28 @@ public class OrderController {
     private final ReturnRequestRepository returns;
     private final RefundRepository refunds;
     private final StatusHistoryRepository histories;
+    private final ProductRepository products;
 
     public OrderController(SupportWorkflowService workflow, OrderRepository orders, ShipmentRepository shipments,
-                           ReturnRequestRepository returns, RefundRepository refunds, StatusHistoryRepository histories) {
-        this.workflow=workflow;this.orders=orders;this.shipments=shipments;this.returns=returns;this.refunds=refunds;this.histories=histories;
+                           ReturnRequestRepository returns, RefundRepository refunds, StatusHistoryRepository histories,
+                           ProductRepository products) {
+        this.workflow=workflow;this.orders=orders;this.shipments=shipments;this.returns=returns;this.refunds=refunds;this.histories=histories;this.products=products;
+    }
+
+    @GetMapping("/products")
+    @Transactional(readOnly=true)
+    public List<ProductView> getProducts() {
+        return products.findAll().stream().map(p->new ProductView(p.getSku(),p.getName(),p.getType().name(),p.isFinalSale())).toList();
+    }
+
+    @PostMapping("/orders")
+    @Transactional
+    @ResponseStatus(HttpStatus.CREATED)
+    public OrderView createOrder(@RequestBody CreateOrderBody body) {
+        if(body==null || body.productSku()==null || body.productSku().isBlank()) throw new IllegalArgumentException("productSku is required");
+        Product product=products.findBySku(body.productSku()).orElseThrow(()->new MissingResourceException("Product not found: "+body.productSku()));
+        Order order=workflow.createOrder(product.getId());
+        return view(order);
     }
 
     @GetMapping("/orders/{orderNumber}")

@@ -15,6 +15,8 @@ Status: proposed for review. No API implementation has started.
 
 | Method and path | Purpose | Request | Success |
 |---|---|---|---|
+| `GET /products` | List products available to select when creating an order | — | `200` product list |
+| `POST /orders` | Create an order containing one selected product and quantity one | `{ "productSku": "ELEC-001" }` | `201` order view |
 | `GET /orders/{orderNumber}` | Retrieve order, product, shipment, return and refund summary when present | — | `200` order view |
 | `PATCH /orders/{orderNumber}/status` | Request an order lifecycle transition. The backend coordinates related shipment changes when required. | `{ "status": "IN_PROGRESS" }`, `SHIPPED`, `DELIVERED`, or `CANCELLED` | `200` updated order/shipment view |
 | `GET /orders/{orderNumber}/return-eligibility` | Check current deterministic policy eligibility | — | `200` with `eligible`, deadline when known, and reason code/message |

@@ -2,6 +2,7 @@ package com.agentplatform.customersupport.service;
 
 import com.agentplatform.customersupport.domain.*;
 import com.agentplatform.customersupport.repository.*;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import java.time.Clock;
@@ -21,6 +22,7 @@ public class SupportWorkflowService {
     private final StatusHistoryRepository histories;
     private final Clock clock;
 
+    @Autowired
     public SupportWorkflowService(ProductRepository products, OrderRepository orders, ShipmentRepository shipments,
                                   ReturnRequestRepository returns, RefundRepository refunds,
                                   StatusHistoryRepository histories) {
