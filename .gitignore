@@ -7,3 +7,5 @@
 /httpRequests/
 /localprompts
 customer-support/backend/target/
+customer-support/frontend/node_modules/
+customer-support/frontend/dist/
