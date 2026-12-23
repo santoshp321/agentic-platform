@@ -9,3 +9,7 @@
 customer-support/backend/target/
 customer-support/frontend/node_modules/
 customer-support/frontend/dist/
+customer-support/.venv/
+customer-support/__pycache__/
+customer-support/.pytest_cache/
+customer-support/data/

@@ -1,0 +1,20 @@
+[project]
+name = "customer-support-agent"
+version = "0.1.0"
+description = "Local-first customer support policy retrieval experiments"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "chromadb>=1.5.9",
+    "ollama>=0.6.5",
+    "python-docx>=1.2.0",
+]
+
+[build-system]
+requires = ["uv_build>=0.14.0,<0.15.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+]

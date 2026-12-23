@@ -1,6 +1,6 @@
 # Phase 2 — Customer Support AI Agent Design (Proposed)
 
-**Status:** Approved design. Iteration 2.2 implementation is in progress; later Phase 2 iterations have not started.
+**Status:** Approved design. Iterations 2.1 and 2.3 are complete; iteration 2.2 selected-order interaction verification remains pending. Iteration 2.4 is next.
 
 This design uses the Phase 1 repository, APIs, domain model, lifecycle rules, and policy as the source of truth. Phase 2 adds an advisory agent; it does not change Phase 1 business rules or grant the agent authority to perform business writes.
 
@@ -173,11 +173,13 @@ The current local unauthenticated Spring app exposes write routes on the same po
 1. **Ingest explicitly:** A Python command reads `docs/policies/return-policy.docx`; no service-startup re-indexing.
 2. **Extract:** Use `python-docx` and preserve heading hierarchy, paragraphs, and tables. Turn each product rule table row into readable text with its column labels.
 3. **Chunk:** Prefer section-based chunks; make each product-rule table row a chunk. Preserve heading in chunk text/metadata. The document is small, so begin without complex semantic splitting; use modest overlap only if a section must be split.
-4. **Embed:** Use Ollama's local embedding API. `nomic-embed-text` is a candidate; pin the chosen model/tag and record it in index metadata. [Ollama embedding model](https://ollama.com/library/nomic-embed-text)
+4. **Embed:** Use Ollama's local embedding API with the approved `nomic-embed-text:v1.5` tag and record it in index metadata. [Ollama embedding model](https://ollama.com/library/nomic-embed-text)
 5. **Store:** Local persistent Chroma; no direct use of Spring's PostgreSQL.
 6. **Retrieve:** Query top relevant chunks, optionally filtering product type, and pass a small bounded evidence set to synthesis.
 7. **Ground/cite:** Return chunk ID, section title, source path, document hash; only cite retrieved sections.
 8. **Update/version:** Compute and store the source document hash with each indexed chunk and retrieval result; record embedding model/index version. This identifies which policy version produced evidence. Make ingestion idempotent, replace changed chunks, and delete obsolete chunk IDs. Surface stale index state.
+
+The Phase 2.3 implementation lives in `customer-support/agent`. It uses `uv`, `python-docx`, persistent local Chroma, and the approved `nomic-embed-text:v1.5` Ollama embedding model. Its explicit CLI supports ingestion and policy-question retrieval; retrieval returns source path and document hash and rejects an unindexed or changed policy. The Ollama Python client honors `OLLAMA_HOST`, allowing a WSL agent process to connect to Ollama running on Windows without installing a second Ollama server in WSL.
 
 Use RAG for general policy questions and policy explanation. Do not use RAG for current order status, latest orders, or deterministic eligibility when the backend API exists.
 
@@ -207,6 +209,49 @@ Proposed nodes: input/context validation, intent and source planning, tool dispa
 State should include: conversation messages; `thread_id`; selected order number and source; intent/source plan; normalized order/recent/eligibility results; retrieved chunks/citations; pending clarification and candidate orders; workflow progress/checkpoint; human-support flags and reasons; final answer. Persist conversation messages, selected order number, pending clarification, and workflow progress/checkpoint through the local SQLite LangGraph checkpointer. Keep it separate from business PostgreSQL and avoid storing business data beyond what is needed to resume the current conversation.
 
 When recent orders return several candidates, present order numbers/product/date/status and ask which is meant. Do not silently pick one. Persist the pending clarification in graph state. On the next turn, process an explicit UI selection deterministically from structured context and resume the graph without asking the LLM to infer which order was selected. If the customer replies in free text without selecting an order, the graph may route that response through the model to resolve or ask again.
+
+### FastAPI conversation contract (iteration 2.4 proposal)
+
+Expose `POST /agent/chat` on the FastAPI service. In local development, the React app calls `/agent/chat` through a Vite proxy to the agent on port 8000; Spring continues to use the existing `/api` proxy on port 8080.
+
+Request JSON:
+
+```json
+{
+  "threadId": null,
+  "message": "Can I return this order?",
+  "selectedOrderNumber": "ORD-DEMO-0001"
+}
+```
+
+`threadId` is optional on the first turn; FastAPI creates a UUID and returns it. Later turns send that ID so LangGraph resumes the SQLite checkpoint. `message` must contain non-whitespace text. `selectedOrderNumber` is optional: a supplied order number is an explicit UI selection and takes precedence over natural-language order identification; `null` explicitly clears the UI selection; omission leaves order resolution to graph state and the message. Both UI-selected and model-identified values populate the same `selected_order_number` field, with a `selected_order_source` value of `UI` or `NATURAL_LANGUAGE`.
+
+Response JSON:
+
+```json
+{
+  "threadId": "generated-or-existing-uuid",
+  "answer": "The order was delivered ...",
+  "selectedOrderNumber": "ORD-DEMO-0001",
+  "selectedOrderSource": "UI",
+  "pendingOrderSelection": null,
+  "citations": [
+    {
+      "chunkId": "...",
+      "sectionTitle": "1. General return rules",
+      "sourcePath": "docs/policies/return-policy.docx",
+      "documentHash": "..."
+    }
+  ],
+  "needsHumanSupport": false
+}
+```
+
+`pendingOrderSelection` is either `null` or a list of recent-order summaries when the customer must choose. A pending clarification is saved in the graph checkpoint. FastAPI returns `422` for invalid request fields. Backend, model, or retrieval outages are handled as an inconclusive answer with `needsHumanSupport: true`; they must not create a business write. The browser stores the returned `threadId` for the current tab and sends it on subsequent turns.
+
+The proposed local chat model is the already-installed `deepseek-r1:8b`, selected through `OLLAMA_CHAT_MODEL` with this value as the default. The user's Ollama model listing reports tool capability for this tag. LangChain's `ChatOllama` supports binding tools when the selected Ollama model supports tool calling; the graph still registers only the fixed GET-only business tools. Tool selection and argument accuracy must be verified in the 2.4 tests before considering this model adequate. [ChatOllama tool binding](https://reference.langchain.com/python/langchain-ollama/chat_models/ChatOllama/bind_tools)
+
+Use the synchronous FastAPI route, synchronous `httpx` read client, `ChatOllama`, and SQLite `SqliteSaver` for the initial local implementation. This keeps the single-user learning flow straightforward and avoids introducing asynchronous orchestration complexity. LangGraph persistence is thread-scoped and supports resuming graph state when the same `threadId` is sent again. [LangGraph persistence](https://docs.langchain.com/oss/python/langgraph/persistence)
 
 ## 10. Failure handling
 
@@ -254,7 +299,7 @@ Evaluation asks whether the agent did the right thing; observability shows what 
 ## 14. Proposed ADRs
 
 1. Agent read-only boundary and allowed Spring API surface.
-2. Local Chroma and Ollama embedding model/version.
+2. Local Chroma persistence and approved Ollama embedding model tag.
 3. DOCX extraction, chunk boundaries, and re-index policy.
 4. LangGraph thread state and SQLite persistence.
 5. Langfuse Cloud Hobby US-region deployment and trace data handling.
@@ -268,6 +313,7 @@ Evaluation asks whether the agent did the right thing; observability shows what 
 3. **Langfuse:** Use Langfuse Cloud Hobby in the US region. Traces and evaluation data are sent to the hosted service; minimize or use synthetic data.
 4. **Conversation state:** Use a local SQLite LangGraph checkpointer, separate from PostgreSQL business persistence.
 5. **Python dependencies:** Use `uv` and commit its lockfile.
+6. **Policy embeddings:** Use local Ollama model `nomic-embed-text:v1.5`.
 
 ## 16. Selected-order clarification behavior
 
@@ -275,5 +321,5 @@ The UI sends a selected order number as structured context on the next conversat
 
 ## 17. Local resource check
 
-On 2026-12-22, the development machine reported 12 CPU cores, 15 GiB RAM (about 13 GiB available), 4 GiB swap, and about 950 GiB free disk. Langfuse is hosted in the selected Cloud region, so it adds no local service resource requirement. These resources are adequate for the planned local Spring/PostgreSQL and Ollama learning setup, subject to the chosen Ollama model's own memory needs. Chroma and SQLite remain local. Recheck resource use after selecting and running the model.
+On 2026-12-22, the development machine reported 12 CPU cores, 15 GiB RAM (about 13 GiB available), 4 GiB swap, and about 950 GiB free disk. Langfuse is hosted in the selected Cloud region, so it adds no local service resource requirement. These resources are adequate for the planned local Spring/PostgreSQL and Ollama learning setup, subject to the chosen chat model's own memory needs. Chroma and SQLite remain local. Recheck resource use after selecting and running the chat model.
 

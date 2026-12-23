@@ -1,6 +1,6 @@
 # Phase 2 — Customer Support AI Agent
 
-**Status:** Phase 2.1 design is complete; iteration 2.2 implementation is in progress. Phase 1 is complete.
+**Status:** Iterations 2.1 and 2.3 are complete; iteration 2.2 selected-order interaction verification remains pending. Phase 1 is complete.
 
 ## Objective
 
@@ -39,27 +39,27 @@ Build a local-first, recommendation-only AI agent that can understand customer r
 - **Deliverables:** Spring endpoint, React recent-order UI/context contract, tests.
 - **Acceptance:** The endpoint returns a deterministic, server-limited result (default 3, maximum 10); the UI requests 3 and stores its selected order as structured context; the shared graph-state contract defines how natural-language identification populates the same state in 2.4 and how an explicit UI selection takes precedence.
 - **Verification/testing:** Spring ordering/default/max-limit tests and UI/API checks for selection context.
-- **Status:** Endpoint and UI implementation complete; awaiting manual integration verification.
+- **Status:** Backend tests and frontend production build passed; recent-order display was manually verified. Manual selected-order interaction check remains.
 
 ### 2.3 Return-policy RAG foundation
 
 - **Objective/outcome:** Build a repeatable local ingestion and retrieval pipeline for the Word policy.
-- **Scope/tasks:** Establish the Python project with `uv` and a committed lockfile; extract paragraphs/headings/tables; chunk by sections and product rules; embed through local Ollama; store in local Chroma; implement idempotent re-index, citation metadata, and source document hash/version propagation; evaluate retrieval with actual policy questions and expected relevant sections.
+- **Scope/tasks:** Establish the Python project with `uv` and a committed lockfile; extract paragraphs/headings/tables from the existing policy; chunk by sections and product rules; embed through local Ollama; store in local Chroma; implement idempotent re-index, citation metadata, and source document hash/version propagation; evaluate retrieval with actual policy questions and expected relevant sections. Confirm the embedding model/tag before implementation.
 - **Dependencies:** 2.1 technology decision; policy document available.
 - **Deliverables:** Python project and lockfile, ingestion command, local index, retrieval module, tests and source metadata contract.
 - **Acceptance:** Re-ingestion is repeatable; product/table rules remain intact; retrieved evidence identifies its source document version; actual policy questions retrieve expected relevant sections; no Spring/database dependency.
-- **Verification/testing:** Extraction, idempotency, source-hash propagation, citation, and question-based retrieval tests against expected policy sections.
-- **Status:** Not started.
+- **Verification/testing:** Extraction, idempotency, source-hash propagation, citation, and question-based retrieval tests against expected policy sections. Questions cover the December 1 inclusive deadline example (section 10), the Personal Care window and Final Sale exclusion (section 2), damaged/defective reason limitations (section 3), and refund processing/failure rules (section 6).
+- **Status:** Complete; `uv sync --locked` succeeded, 12 tests passed with real Ollama available, and a policy question retrieved the expected damaged/defective section with source hash metadata.
 
 ### 2.4 Read-only LangGraph agent and conversation UI
 
 - **Objective/outcome:** Add a conversational agent with dynamic routing and multi-step read-only workflows.
-- **Scope/tasks:** Add FastAPI conversation endpoint; implement fixed typed Spring GET tools; build LangGraph nodes/state/thread persistence using SQLite; integrate local Ollama; add chat UI and selected-order context. Persist conversation messages, selected order number, pending clarification, and workflow progress/checkpoint. Make explicit UI selection take precedence over an order identified from natural language, with both paths populating the same state; resume explicit selections deterministically.
+- **Scope/tasks:** Add proposed `POST /agent/chat` FastAPI contract; use FastAPI, Uvicorn, LangGraph, `langgraph-checkpoint-sqlite`, `langchain-ollama`, and `httpx`; implement fixed typed Spring GET tools; build LangGraph nodes/state/thread persistence using SQLite; integrate the proposed local `deepseek-r1:8b` chat model through `OLLAMA_CHAT_MODEL`; add chat UI and selected-order context. Persist conversation messages, selected order number/source, pending clarification, and workflow progress/checkpoint. Make explicit UI selection take precedence over an order identified from natural language, with both paths populating the same state; resume explicit selections deterministically.
 - **Dependencies:** 2.2, 2.3, approved tool contracts.
-- **Deliverables:** Agent service, read-only tools, graph, conversation API, UI chat.
+- **Deliverables:** Agent service, read-only tools, graph, SQLite persistence, conversation API, UI chat.
 - **Acceptance:** Order lookup, natural-language recent-order discovery, policy-only Q&A, and multi-step eligibility explanation work; ambiguous orders are clarified; no write tool is available.
 - **Verification/testing:** Pytest graph/tool/contract and SQLite resume tests, including customer response after a pending clarification; manual local UI flows.
-- **Status:** Not started.
+- **Status:** Planning; awaiting approval of the conversation contract and chat model.
 
 ### 2.5 Grounding, guardrails, and failure handling
 
