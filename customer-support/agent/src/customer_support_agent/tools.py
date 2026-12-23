@@ -14,6 +14,11 @@ from customer_support_agent.settings import (
     SUPPORT_API_BASE_URL,
     SUPPORT_API_TIMEOUT_SECONDS,
 )
+from customer_support_agent.telemetry import (
+    get_configured_langfuse_client,
+    safe_observation,
+    safe_update_observation,
+)
 
 
 class SupportApiClient:
@@ -65,7 +70,17 @@ def build_tools(
     def retrieve_return_policy(query: str, productType: str | None = None) -> str:
         """Retrieve policy passages relevant to a return or refund policy question."""
         search_query = f"{productType}: {query}" if productType else query
-        results = policy_index.search(search_query, POLICY_DOCUMENT_PATH, limit=3)
+        with safe_observation(
+            get_configured_langfuse_client(),
+            name="retrieve-return-policy",
+            as_type="retriever",
+        ) as observation:
+            results = policy_index.search(search_query, POLICY_DOCUMENT_PATH, limit=3)
+            safe_update_observation(observation, output={
+                "chunkCount": len(results),
+                "sectionTitles": list(dict.fromkeys(item.section_title for item in results)),
+                "documentHashes": list(dict.fromkeys(item.document_hash for item in results)),
+            })
         return json.dumps({"chunks": [
             {"chunkId": item.chunk_id, "sectionTitle": item.section_title, "text": item.text,
              "sourcePath": item.source_path, "documentHash": item.document_hash, "score": item.score}

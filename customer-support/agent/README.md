@@ -43,10 +43,16 @@ ollama pull deepseek-r1:8b
 Start FastAPI from this directory:
 
 ```sh
-uv run uvicorn customer_support_agent.api:app --host 0.0.0.0 --port 8000
+cp .env.example .env
+# Edit .env and add the Langfuse project public and secret keys.
+uv run --env-file .env uvicorn customer_support_agent.api:app --host 0.0.0.0 --port 8000
 ```
 
+Create a Langfuse Cloud Hobby project in the US region, then copy `.env.example` to `.env` and add its project public and secret keys. Keep `.env` local and do not commit or share the secret key. Tracing is disabled when the keys are absent or incomplete. The approved US endpoint is the default; `LANGFUSE_BASE_URL` can override it.
+
 Start the React application separately from `customer-support/frontend` using `npm run dev`. Vite proxies `/api` to Spring Boot on port 8080 and `/agent` to FastAPI on port 8000. The UI stores the current conversation identifier in browser session storage; the agent stores conversation checkpoints in `data/agent-checkpoints.sqlite`.
+
+The Langfuse integration uses background batched export with a two-second exporter timeout. Span masking removes prompt/input/output and exception text before export, so traces retain operation names and timing but do not contain full model/tool payloads. This is agent execution tracing; it does not collect host CPU/memory, API health, request rates, or infrastructure metrics. Uvicorn logs remain the local path for full exception details.
 
 Configuration can be overridden with environment variables:
 
@@ -54,6 +60,9 @@ Configuration can be overridden with environment variables:
 | --- | --- | --- |
 | `OLLAMA_HOST` | Ollama SDK local default | Ollama endpoint for chat and embedding models; set to the Windows host IP from WSL |
 | `OLLAMA_CHAT_MODEL` | `deepseek-r1:8b` | Local chat model |
+| `LANGFUSE_PUBLIC_KEY` | Unset; tracing disabled | Langfuse project public key |
+| `LANGFUSE_SECRET_KEY` | Unset; tracing disabled | Langfuse project secret key; keep local and private |
+| `LANGFUSE_BASE_URL` | `https://us.cloud.langfuse.com` | Approved Langfuse Cloud US endpoint |
 | `SUPPORT_API_BASE_URL` | `http://localhost:8080/api` | Spring read API base URL |
 | `SUPPORT_API_TIMEOUT_SECONDS` | `8` | Timeout for a Spring read call |
 | `AGENT_CHECKPOINT_PATH` | `data/agent-checkpoints.sqlite` | SQLite LangGraph checkpoint file |

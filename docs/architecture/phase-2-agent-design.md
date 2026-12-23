@@ -1,6 +1,6 @@
 # Phase 2 — Customer Support AI Agent Design (Proposed)
 
-**Status:** Approved design. Iterations 2.1 and 2.3 are complete; 2.2 selected-order interaction verification remains pending; iteration 2.4 implementation is in progress.
+**Status:** Approved design. Iterations 2.1 and 2.3 are complete; 2.2 selected-order interaction verification remains pending; iterations 2.4 and 2.4.1 are in progress.
 
 This design uses the Phase 1 repository, APIs, domain model, lifecycle rules, and policy as the source of truth. Phase 2 adds an advisory agent; it does not change Phase 1 business rules or grant the agent authority to perform business writes.
 
@@ -62,7 +62,7 @@ flowchart LR
     Graph -. trace/evaluation .-> LF
 ```
 
-The React app calls Spring for the recent-order list and FastAPI for agent conversation. The FastAPI agent calls Spring through a fixed typed read-only client. The agent has no PostgreSQL credentials. Policy ingestion and retrieval run in Python against a local Chroma directory; embeddings and chat inference use Ollama and remain local. Langfuse Cloud Hobby in the US region receives only trace and evaluation data. Use synthetic or appropriately masked data. Langfuse instrumentation is best-effort: its failures must not block or fail agent execution.
+The React app calls Spring for the recent-order list and FastAPI for agent conversation. The FastAPI agent calls Spring through a fixed typed read-only client. The agent has no PostgreSQL credentials. Policy ingestion and retrieval run in Python against a local Chroma directory; embeddings and chat inference use Ollama and remain local. Langfuse Cloud Hobby in the US region receives only trace and evaluation data. Prefer synthetic data; otherwise use appropriately masked, minimized data. Langfuse covers agent execution traces, not CPU/memory usage, API health, request rates, or infrastructure metrics. Its failures must not block or fail agent execution; Uvicorn/application logs remain the local diagnostic path.
 
 ## 4. Components and responsibilities
 
@@ -75,7 +75,7 @@ The React app calls Spring for the recent-order list and FastAPI for agent conve
 | Read-only Spring client | Fixed GET-only calls with typed input/output and timeouts; no generic request surface |
 | RAG pipeline | Extract, chunk, embed, store, retrieve, and cite policy content |
 | Ollama | Local chat inference and embedding model runtime |
-| Langfuse | Hosted traces and evaluation results; telemetry failures do not interrupt agent execution |
+| Langfuse | Agent execution traces and evaluation results; no infrastructure metrics; telemetry failures do not interrupt agent execution |
 
 ## 5. Single-customer recent orders
 
@@ -266,7 +266,7 @@ Use the synchronous FastAPI route, synchronous `httpx` read client, `ChatOllama`
 
 ## 11. Evaluation and observability
 
-Use pytest for deterministic tests and Langfuse Cloud Hobby in the US region for traces, evaluation results, datasets, and experiment comparisons. Ollama inference remains local; only trace and evaluation data is sent to Langfuse. Use synthetic or appropriately masked data. Configure telemetry as best-effort so Langfuse timeouts or outages do not interrupt agent execution. Deterministic tests and expected outcomes establish correctness. Langfuse only stores and helps inspect traces and evaluator results; Langfuse scores, including LLM-as-a-Judge scores, do not determine whether the agent is correct. Current Python SDK generations and Langfuse server versions have compatibility requirements, so pin compatible versions during implementation. [Langfuse datasets](https://langfuse.com/docs/evaluation/experiments/datasets), [Langfuse SDK compatibility](https://langfuse.com/docs/observability/sdk/overview)
+Use pytest for deterministic tests and Langfuse Cloud Hobby in the US region for agent execution traces, evaluation results, datasets, and experiment comparisons. Ollama inference remains local; only trace and evaluation data is sent to Langfuse. Prefer synthetic data; otherwise minimize and mask it. A request root trace should link workflow steps, model calls, tool selection/execution, and retrieval spans; include duration, outcome, and relevant errors. Do not record full tool responses or unnecessary order/customer details. Use background/batched trace export with a finite exporter timeout (proposed maximum 2 seconds per attempt), never synchronously flush in the chat request path, and handle telemetry exceptions separately. Langfuse failures must not delay or fail agent responses. This is execution observability, not operational monitoring for CPU/memory, API health, request rates, or infrastructure metrics; Uvicorn/application logs remain the local diagnostic path. Deterministic tests and expected outcomes establish correctness. Langfuse only stores and helps inspect traces and evaluator results; Langfuse scores, including LLM-as-a-Judge scores, do not determine whether the agent is correct. Current Python SDK generations and Langfuse server versions have compatibility requirements, so pin compatible versions during implementation. [Langfuse datasets](https://langfuse.com/docs/evaluation/experiments/datasets), [Langfuse SDK compatibility](https://langfuse.com/docs/observability/sdk/overview)
 
 **Deterministic evaluators:** tool selection and arguments; order match; recent sort/limit; eligibility tool call; no-write tool registry; policy chunk IDs/citations; required handling of missing order/empty evidence/tool failure; no invented fields; stable API interpretation.
 
@@ -293,8 +293,9 @@ Evaluation asks whether the agent did the right thing; observability shows what 
 | 2.2 Recent-orders API and UI context | Add recent endpoint and order selection in UI; define shared selected-order contract | Endpoint sorts/limits server-side; UI-selected and natural-language-identified orders map to one graph state field; explicit UI selection takes precedence |
 | 2.3 RAG foundation | DOCX extraction, section/table chunking, Ollama embeddings, Chroma, ingestion command, source hash/version, question-based retrieval evaluation | Re-index idempotent; evidence includes source version; actual policy questions retrieve expected relevant sections; policy-only queries work without business API calls |
 | 2.4 Read-only LangGraph agent | FastAPI, Ollama, typed tools, graph/state/SQLite checkpointer, basic chat UI | Order lookup, recent-order conversation, policy Q&A, and eligibility multi-step flow; persist messages, selected order, pending clarification, and workflow checkpoint; verify model tool choice, argument correctness, and multi-step workflows; no write-capable tool registered |
+| 2.4.1 Agent execution tracing (proposed) | One safe-summary root agent trace per turn, grouped by conversation session; linked workflow, generation, tool, and retriever observations; timing/outcome/errors and model/token metadata; bounded background export | Execution is inspectable; no unnecessary order/customer data or complete tool responses; telemetry timeout/SDK errors neither delay nor fail chat; application logs remain the local diagnostic path; no infrastructure monitoring |
 | 2.5 Grounding and failure behavior | Output checks, policy/API conflict behavior, escalation recommendations, bounded retries | API eligibility never overridden; missing/gap/error/write requests handled safely and consistently |
-| 2.6 Evaluation and observability | Expected-outcome datasets, deterministic scoring, Langfuse traces/results/experiments, standard app observability | Evaluators determine correctness independently of Langfuse; evaluation scores and execution traces are reviewable; Langfuse failures do not disrupt agent requests; standard app logs remain usable |
+| 2.6 Evaluation | Expected-outcome datasets, deterministic scoring, Langfuse evaluation results/experiments | Local evaluators determine correctness independently of Langfuse; scores are reviewable and subjective judge scores remain separate |
 
 ## 14. Proposed ADRs
 

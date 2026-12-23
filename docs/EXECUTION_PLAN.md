@@ -11,7 +11,7 @@ The project favors understandable, incremental learning over production-scale in
 | Phase | Objective | High-level deliverables | Dependencies | Status |
 |---|---|---|---|---|
 | 1. Customer Support | Establish a minimal application with order, shipment, return, and refund workflows | Approved architecture and policy; local backend/database; business rules and APIs; minimal frontend; verified workflows | Project foundation | Complete; iterations 1.1–1.6 complete |
-| 2. AI Customer Support Agent | Add an AI agent that can assist with support workflows and use the return policy as a knowledge source | Agent service and RAG learning deliverables | Phase 1 stable workflows; policy document | In progress; 2.1 and 2.3 complete; 2.2 selection verification pending |
+| 2. AI Customer Support Agent | Add an AI agent that can assist with support workflows and use the return policy as a knowledge source | Agent service, RAG, tracing, and evaluation learning deliverables | Phase 1 stable workflows; policy document | In progress; 2.1 and 2.3 complete; 2.2 selection verification pending; 2.4 in progress; 2.4.1 tracing proposed |
 | 3. AI-assisted SRE | Explore monitoring and agent-assisted investigation for the applications | SRE learning application and incident investigation workflows | Applications and observable workflows from earlier phases | Not started |
 
 Future phase details will be refined when their prerequisites and learning goals are clearer.
@@ -20,7 +20,7 @@ Future phase details will be refined when their prerequisites and learning goals
 
 Current phase: **Phase 2 — AI Customer Support Agent**  
 Current iteration: **2.4 — Read-only LangGraph agent and conversation UI**
-Status: **Phase 1 complete; Phase 2.1 and 2.3 complete; 2.2 selection verification pending; 2.4 implementation in progress**
+Status: **Phase 1 complete; Phase 2.1 and 2.3 complete; 2.2 selection verification pending; 2.4 implementation and approved 2.4.1 agent tracing in progress.**
 
 Iteration completion is based on its documented acceptance criteria and review, not merely on producing files or code. Update this plan when an iteration is reviewed and accepted.
 

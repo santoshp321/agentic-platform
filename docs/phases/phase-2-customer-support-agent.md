@@ -61,6 +61,16 @@ Build a local-first, recommendation-only AI agent that can understand customer r
 - **Verification/testing:** Pytest API/tool/contract and SQLite resume tests, including rejection of out-of-list clarification selections and acceptance of a valid candidate; frontend production build; verify actual tool choice, argument generation, and multi-step behavior with the selected local model; manually exercise order, policy, eligibility, and UI selection flows. Local model and UI checks remain pending until exercised with the user's Ollama and running services.
 - **Status:** In progress; conversation contract and `deepseek-r1:8b` approved.
 
+### 2.4.1 Agent execution tracing (sequencing proposal)
+
+- **Objective/outcome:** Add enough execution visibility to diagnose the current agent's response-quality issues before tuning prompts or adding response guardrails.
+- **Scope/tasks:** Add one root agent trace per chat turn, grouped under the persisted conversation thread as a Langfuse session. Link LangGraph workflow, model-generation, tool-selection/execution, and typed policy-retrieval spans. Record duration, outcome, model/token information where available, and relevant errors. Root input/output should contain safe summaries rather than user text or raw responses. Use Langfuse Cloud Hobby in the approved US region; keep Ollama inference local. Prefer synthetic test data. Exclude unnecessary order details, policy-related customer data, complete tool responses, prompts, tool arguments, and exception text; use an allowlist of minimal span attributes and mask any retained identifiers or text. Langfuse traces cover agent execution only; CPU/memory, API health, request-rate, and infrastructure metrics are out of scope. Keep Uvicorn/application logs as the local diagnostic path. Deliver traces through background/batched export with a finite exporter timeout (proposed maximum 2 seconds per attempt); do not synchronously flush in the chat request path. Catch and log telemetry errors independently so delivery cannot delay or fail an agent response.
+- **Dependencies:** Existing 2.4 agent service and the approved Langfuse/data-handling decisions from 2.1.
+- **Deliverables:** Trace integration, minimal configuration instructions, and an example trace that makes model/tool/retrieval behavior inspectable.
+- **Acceptance:** Each chat turn produces a root agent trace grouped into its conversation session, with linked workflow, generation, tool, and retriever observations containing duration, outcome, and relevant errors; model/token information is present where the provider reports it. Root input/output are useful safe summaries, not raw user content. Traces omit unnecessary order/customer data and full tool responses. Export is batched and bounded, and Langfuse timeout/SDK errors do not delay or fail the agent response. Uvicorn/application logs remain usable. This is agent execution observability, not operational metrics or infrastructure monitoring.
+- **Verification/testing:** Prefer synthetic order and policy requests. Inspect trace hierarchy and span fields; verify data minimization/masking; simulate exporter timeout and SDK failure and establish that neither delays nor fails a chat response; verify local logs still report failures.
+- **Status:** In progress; sequencing and scope approved. This iteration provides visibility; response correctness and grounding remain the work of 2.5.
+
 ### 2.5 Grounding, guardrails, and failure handling
 
 - **Objective/outcome:** Make answers evidence-based and safe under missing, conflicting, and failing information.
@@ -71,14 +81,14 @@ Build a local-first, recommendation-only AI agent that can understand customer r
 - **Verification/testing:** Prompt injection/write refusal, conflicting-source, missing-info, and tool failure cases.
 - **Status:** Not started.
 
-### 2.6 Evaluation and observability
+### 2.6 Evaluation
 
-- **Objective/outcome:** Establish repeatable evaluation of agent correctness and separate observability into execution behavior and causes.
-- **Scope/tasks:** Create evaluation datasets with expected outcomes; add deterministic scoring for tool choice/arguments, order selection, evidence/citations, eligibility interpretation, escalation, and refusal. Send trace and evaluation data to Langfuse Cloud Hobby in the US region using synthetic or appropriately masked data; compare model/prompt/retrieval/graph changes. Ensure Langfuse failures do not interrupt agent execution.
-- **Dependencies:** 2.4 and 2.5; Langfuse deployment and data-handling decisions from 2.1.
-- **Deliverables:** Evaluation dataset, evaluator suite, Langfuse setup and run instructions.
-- **Acceptance:** Evaluation answers whether the agent did the right thing using local expected outcomes and deterministic scoring; observability explains what happened and why through traces. Langfuse records traces and results but is not the correctness source of truth; its failure does not disrupt agent requests.
-- **Verification/testing:** Run deterministic evaluators and representative Langfuse experiments; simulate Langfuse unavailability and verify requests still complete; verify normal application logs and health checks remain available.
+- **Objective/outcome:** Establish repeatable evaluation of agent correctness independently of execution tracing.
+- **Scope/tasks:** Create evaluation datasets with expected outcomes; add deterministic scoring for tool choice/arguments, order selection, evidence/citations, eligibility interpretation, escalation, and refusal. Store and inspect evaluation results in Langfuse Cloud Hobby in the US region using synthetic or appropriately masked data; compare model/prompt/retrieval/graph changes.
+- **Dependencies:** 2.4, 2.4.1, and 2.5; Langfuse deployment and data-handling decisions from 2.1.
+- **Deliverables:** Evaluation dataset, deterministic evaluator suite, and experiment instructions.
+- **Acceptance:** Local expected outcomes and deterministic evaluators establish correctness. Langfuse stores and helps inspect evaluation results but is not the source of truth for correctness.
+- **Verification/testing:** Run deterministic evaluators and representative Langfuse experiments; verify scoring against expected outcomes and keep subjective LLM-as-a-Judge scores separate from deterministic correctness.
 - **Status:** Not started.
 
 ## Documentation workflow

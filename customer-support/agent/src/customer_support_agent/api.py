@@ -14,6 +14,13 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from customer_support_agent.graph import create_graph, natural_order_candidate, parse_policy_citations
 from customer_support_agent.settings import AGENT_CHECKPOINT_PATH
+from customer_support_agent.telemetry import (
+    close_langfuse_tracing,
+    create_langfuse_tracing,
+    safe_observation,
+    safe_session_context,
+    safe_update_observation,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -43,10 +50,20 @@ def create_app(graph=None, checkpoint_path=AGENT_CHECKPOINT_PATH) -> FastAPI:
         saver = SqliteSaver(connection)
         saver.setup()
         app.state.graph = graph or create_graph(saver)
+        app.state.langfuse_client, app.state.langfuse_handler = create_langfuse_tracing()
         yield
+        close_langfuse_tracing(
+            getattr(app.state, "langfuse_client", None),
+            getattr(app.state, "langfuse_handler", None),
+        )
         connection.close()
 
     app = FastAPI(title="Customer Support Agent", version="0.1.0", lifespan=lifespan)
+    if graph is not None:
+        # Allows direct route tests with an injected graph before ASGI lifespan startup.
+        app.state.graph = graph
+        app.state.langfuse_client = None
+        app.state.langfuse_handler = None
 
     @app.get("/health")
     def health():
@@ -78,12 +95,39 @@ def create_app(graph=None, checkpoint_path=AGENT_CHECKPOINT_PATH) -> FastAPI:
             selected, source = request.selected_order_number, "UI" if request.selected_order_number else None
 
         try:
-            result = app.state.graph.invoke(
-                {"messages": [HumanMessage(content=request.message)],
-                 "selected_order_number": selected, "selected_order_source": source,
-                 "pending_order_candidates": pending, "needs_human_support": False},
-                config=config,
-            )
+            callbacks = []
+            handler = getattr(app.state, "langfuse_handler", None)
+            if handler is not None:
+                callbacks.append(handler)
+            langfuse_client = getattr(app.state, "langfuse_client", None)
+            safe_input = {
+                "messageProvided": bool(request.message.strip()),
+                "messageLength": len(request.message),
+                "selectedOrderContextProvided": selected is not None,
+            }
+            with safe_observation(
+                langfuse_client,
+                name="process-customer-support-chat",
+                as_type="agent",
+                input=safe_input,
+            ) as root_observation:
+                with safe_session_context(str(thread_id)):
+                    result = app.state.graph.invoke(
+                        {"messages": [HumanMessage(content=request.message)],
+                         "selected_order_number": selected, "selected_order_source": source,
+                         "pending_order_candidates": pending, "needs_human_support": False},
+                        config={
+                            **config,
+                            "callbacks": callbacks,
+                            "run_name": "langgraph-workflow",
+                        },
+                    )
+                safe_update_observation(root_observation, output={
+                    "answerProduced": bool(result.get("messages")),
+                    "selectedOrderResolved": bool(selected),
+                    "citationCount": len(parse_policy_citations(result.get("messages", []))),
+                    "needsHumanSupport": bool(result.get("needs_human_support", False)),
+                })
         except Exception:
             logger.exception("Agent graph execution failed for thread %s", thread_id)
             return ChatResponse(threadId=thread_id,
