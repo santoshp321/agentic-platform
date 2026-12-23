@@ -1,4 +1,4 @@
-import type { ApiError, Eligibility, Order, Product, Refund, ReturnRequest } from './types'
+import type { ApiError, Eligibility, Order, Product, RecentOrder, Refund, ReturnRequest } from './types'
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(`/api${path}`, {
@@ -17,6 +17,7 @@ export const api = {
   getProducts: () => request<Product[]>('/products'),
   createOrder: (productSku: string) => request<Order>('/orders', { method: 'POST', body: JSON.stringify({ productSku }) }),
   getOrder: (orderNumber: string) => request<Order>(`/orders/${encodeURIComponent(orderNumber)}`),
+  getRecentOrders: (limit = 3) => request<RecentOrder[]>(`/orders/recent?limit=${limit}`),
   eligibility: (orderNumber: string) => request<Eligibility>(`/orders/${encodeURIComponent(orderNumber)}/return-eligibility`),
   orderStatus: (orderNumber: string, status: string) => request<Order>(`/orders/${encodeURIComponent(orderNumber)}/status`, { method: 'PATCH', body: JSON.stringify({ status }) }),
   requestReturn: (orderNumber: string, reason: string, description: string) => request<ReturnRequest>(`/orders/${encodeURIComponent(orderNumber)}/returns`, { method: 'POST', body: JSON.stringify({ reason, description: description || null }) }),

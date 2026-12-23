@@ -1,6 +1,6 @@
 # Phase 2 — Customer Support AI Agent Design (Proposed)
 
-**Status:** Approved design. No Phase 2 implementation has started.
+**Status:** Approved design. Iteration 2.2 implementation is in progress; later Phase 2 iterations have not started.
 
 This design uses the Phase 1 repository, APIs, domain model, lifecycle rules, and policy as the source of truth. Phase 2 adds an advisory agent; it does not change Phase 1 business rules or grant the agent authority to perform business writes.
 
@@ -33,7 +33,7 @@ Spring Boot currently exposes:
 
 The order read response already contains product details, optional shipment/return/refund details, and status histories. The eligibility response includes a boolean, deadline, reason code, and explanation. The return policy is `docs/policies/return-policy.docx`.
 
-There is no customer field, customer-management system, or authentication. All orders implicitly belong to the one simulated customer in this demo. There is currently no recent-orders endpoint or agent conversation UI/API.
+There is no customer field, customer-management system, or authentication. All orders implicitly belong to the one simulated customer in this demo. Iteration 2.2 adds the recent-orders endpoint and UI selection/context; the agent conversation UI/API is still planned for iteration 2.4.
 
 ## 3. Proposed high-level architecture
 
@@ -126,7 +126,7 @@ Tool schemas are interface contracts, separate from model instructions. Only the
 ### `get_recent_orders`
 
 - **Purpose/use:** Resolve “my recent orders,” or offer candidates when order intent is clear but no order is selected.
-- **Endpoint:** `GET /api/orders/recent?limit=3` (new).
+- **Endpoint:** `GET /api/orders/recent?limit=3` (implemented in iteration 2.2).
 - **Arguments:** `{ "limit":3 }`.
 - **Response:** Array of the compact summaries above, newest first; empty array is valid.
 - **Errors:** 400 invalid limit; 5xx/network failure.

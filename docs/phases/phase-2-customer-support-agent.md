@@ -1,6 +1,6 @@
 # Phase 2 — Customer Support AI Agent
 
-**Status:** Phase 2 design approved and documented. Phase 1 is complete; no Phase 2 implementation has started.
+**Status:** Phase 2.1 design is complete; iteration 2.2 implementation is in progress. Phase 1 is complete.
 
 ## Objective
 
@@ -37,9 +37,9 @@ Build a local-first, recommendation-only AI agent that can understand customer r
 - **Scope/tasks:** Add `GET /api/orders/recent?limit=3` (default 3, maximum 10); implement server-side sorting and limiting; add recent-order panel and selection/context plumbing in the UI. Define a shared selected-order contract: an explicit UI selection and an order number identified from natural language both populate the same LangGraph selected-order state; explicit UI selection takes precedence. The UI contract can be implemented and verified here; graph behavior is implemented in 2.4.
 - **Dependencies:** 2.1 approved.
 - **Deliverables:** Spring endpoint, React recent-order UI/context contract, tests.
-- **Acceptance:** The endpoint returns a deterministic, server-limited result (default 3, maximum 10); UI and agent request 3; UI selection is sent as structured context, while the contract defines how natural-language identification populates the same graph state in 2.4 and how UI selection takes precedence.
+- **Acceptance:** The endpoint returns a deterministic, server-limited result (default 3, maximum 10); the UI requests 3 and stores its selected order as structured context; the shared graph-state contract defines how natural-language identification populates the same state in 2.4 and how an explicit UI selection takes precedence.
 - **Verification/testing:** Spring ordering/default/max-limit tests and UI/API checks for selection context.
-- **Status:** Not started.
+- **Status:** Endpoint and UI implementation complete; awaiting manual integration verification.
 
 ### 2.3 Return-policy RAG foundation
 

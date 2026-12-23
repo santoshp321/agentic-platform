@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { api } from './api'
-import type { Eligibility, Order, Product } from './types'
+import type { Eligibility, Order, Product, RecentOrder, SelectedOrderContext } from './types'
 
 const reasons = ['DAMAGED', 'DEFECTIVE', 'WRONG_ITEM', 'CHANGED_MIND', 'OTHER']
 const orderTransitions: Record<string, string[]> = {
@@ -36,11 +36,23 @@ export default function App() {
   const [notice, setNotice] = useState('')
   const [products, setProducts] = useState<Product[]>([])
   const [selectedSku, setSelectedSku] = useState('')
+  const [recentOrders, setRecentOrders] = useState<RecentOrder[]>([])
+  const [recentError, setRecentError] = useState('')
+  const [recentLoading, setRecentLoading] = useState(true)
+  const [selectedOrderContext, setSelectedOrderContext] = useState<SelectedOrderContext | null>(null)
 
   useEffect(() => {
     api.getProducts().then(items => { setProducts(items); if (items.length) setSelectedSku(items[0].sku) })
       .catch(e => setError(e instanceof Error ? e.message : 'Could not load products.'))
+    void loadRecentOrders()
   }, [])
+
+  async function loadRecentOrders() {
+    setRecentLoading(true)
+    try { setRecentOrders(await api.getRecentOrders(3)); setRecentError('') }
+    catch (e) { setRecentError(e instanceof Error ? e.message : 'Could not load recent orders.') }
+    finally { setRecentLoading(false) }
+  }
 
   async function createOrder() {
     if (!selectedSku) return
@@ -49,6 +61,7 @@ export default function App() {
       const created = await api.createOrder(selectedSku)
       setOrderNumber(created.orderNumber)
       await loadOrder(created.orderNumber)
+      await loadRecentOrders()
       setNotice(`Order ${created.orderNumber} created.`)
     } catch (e) { setError(e instanceof Error ? e.message : 'Could not create order.') }
     finally { setBusy(false) }
@@ -61,6 +74,7 @@ export default function App() {
     try {
       const found = await api.getOrder(normalized)
       setOrder(found); setOrderNumber(found.orderNumber)
+      setSelectedOrderContext({ orderNumber: found.orderNumber, source: 'ui' })
       try { setEligibility(await api.eligibility(found.orderNumber)) } catch { setEligibility(null) }
     } catch (e) { setOrder(null); setError(e instanceof Error ? e.message : 'Could not load order.') }
     finally { setBusy(false) }
@@ -95,6 +109,22 @@ export default function App() {
           <button disabled={busy}>{busy ? 'Working…' : 'Find order'}</button></div>
         <p className="hint">Try the sample order number <button type="button" className="text-button" onClick={() => { setOrderNumber('ORD-DEMO-0001'); void loadOrder('ORD-DEMO-0001') }}>ORD-DEMO-0001</button></p>
       </form>
+    </section>
+
+    <section className="panel recent-panel" aria-labelledby="recent-title">
+      <div className="section-heading"><div><p className="eyebrow">RECENT ORDERS</p><h2 id="recent-title">Your latest orders</h2></div>
+        <button className="secondary" type="button" disabled={busy} onClick={() => void loadRecentOrders()}>Refresh</button></div>
+      {recentError ? <p className="recent-message" role="alert">{recentError}</p> : recentLoading ?
+        <p className="muted recent-message" role="status">Loading recent orders…</p> : recentOrders.length === 0 ?
+        <p className="muted recent-message">No orders found yet.</p> : <ul className="recent-list">
+          {recentOrders.map(item => <li key={item.orderNumber} className={selectedOrderContext?.orderNumber === item.orderNumber ? 'recent-order selected' : 'recent-order'}>
+            <div><strong>{item.orderNumber}</strong><span>{item.product.name} · {item.product.type}</span><span>{timestamp(item.createdAt)} · {item.status.replaceAll('_',' ')}</span></div>
+            <button type="button" className="secondary" disabled={busy} aria-pressed={selectedOrderContext?.orderNumber === item.orderNumber}
+              onClick={() => void loadOrder(item.orderNumber)}>
+              {order?.orderNumber === item.orderNumber ? 'Selected' : 'Select order'}
+            </button>
+          </li>)}
+        </ul>}
     </section>
 
     {error && <div className="message error" role="alert">{error}</div>}

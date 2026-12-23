@@ -11,7 +11,9 @@ import org.springframework.context.annotation.Import;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import java.time.Instant;
+import java.util.List;
 import java.util.Optional;
+import org.springframework.data.domain.PageRequest;
 import static com.agentplatform.customersupport.domain.Statuses.*;
 import static org.mockito.Mockito.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
@@ -33,6 +35,34 @@ class OrderControllerTest {
         when(orders.findByOrderNumber("ORD-UNKNOWN")).thenReturn(Optional.empty());
         mvc.perform(get("/api/orders/ORD-UNKNOWN"))
                 .andExpect(status().isNotFound()).andExpect(jsonPath("$.code").value("NOT_FOUND"));
+    }
+
+    @Test void recentOrdersDefaultsToThreeAndQueriesNewestFirst() throws Exception {
+        Order order=new Order("ORD-RECENT",new Product("SKU-1","Item",ProductType.APPAREL,false),Instant.EPOCH);
+        when(orders.findAllByOrderByCreatedAtDescIdDesc(PageRequest.of(0,3))).thenReturn(List.of(order));
+
+        mvc.perform(get("/api/orders/recent"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].orderNumber").value("ORD-RECENT"))
+                .andExpect(jsonPath("$[0].product.name").value("Item"))
+                .andExpect(jsonPath("$[0].shipment").doesNotExist());
+
+        verify(orders).findAllByOrderByCreatedAtDescIdDesc(PageRequest.of(0,3));
+    }
+
+    @Test void recentOrdersCapsRequestedLimitAtTen() throws Exception {
+        when(orders.findAllByOrderByCreatedAtDescIdDesc(PageRequest.of(0,10))).thenReturn(List.of());
+
+        mvc.perform(get("/api/orders/recent").param("limit","25"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$").isArray());
+
+        verify(orders).findAllByOrderByCreatedAtDescIdDesc(PageRequest.of(0,10));
+    }
+
+    @Test void recentOrdersRejectsNonPositiveLimit() throws Exception {
+        mvc.perform(get("/api/orders/recent").param("limit","0"))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("INVALID_REQUEST"));
+        verifyNoInteractions(orders);
     }
 
     @Test void invalidOrderStatusMapsTo400() throws Exception {

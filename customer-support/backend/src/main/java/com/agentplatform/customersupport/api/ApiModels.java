@@ -18,5 +18,8 @@ public final class ApiModels {
     public record RefundView(Long id, String status, Instant initiatedAt, Instant processedAt, List<HistoryView> history) {}
     public record OrderView(String orderNumber, String status, int quantity, Instant createdAt, ProductView product,
                             ShipmentView shipment, ReturnView returnRequest, List<HistoryView> history) {}
+    public record RecentOrderView(String orderNumber, Instant createdAt, String status, ProductView product,
+                                  RecentShipmentView shipment, String returnStatus, String refundStatus) {}
+    public record RecentShipmentView(String status, Instant deliveredAt) {}
     public record ErrorView(String code, String message) {}
 }

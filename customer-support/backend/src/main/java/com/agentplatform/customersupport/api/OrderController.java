@@ -4,6 +4,7 @@ import com.agentplatform.customersupport.domain.*;
 import com.agentplatform.customersupport.repository.*;
 import com.agentplatform.customersupport.service.SupportWorkflowService;
 import org.springframework.http.HttpStatus;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.transaction.annotation.Transactional;
 import java.util.List;
@@ -46,6 +47,15 @@ public class OrderController {
     @GetMapping("/orders/{orderNumber}")
     @Transactional(readOnly=true)
     public OrderView getOrder(@PathVariable String orderNumber) { return view(requireOrder(orderNumber)); }
+
+    @GetMapping("/orders/recent")
+    @Transactional(readOnly=true)
+    public List<RecentOrderView> getRecentOrders(@RequestParam(defaultValue="3") int limit) {
+        if(limit<1) throw new IllegalArgumentException("limit must be at least 1");
+        int boundedLimit=Math.min(limit,10);
+        return orders.findAllByOrderByCreatedAtDescIdDesc(PageRequest.of(0,boundedLimit)).stream()
+                .map(this::recentOrderView).toList();
+    }
 
     @PatchMapping("/orders/{orderNumber}/status")
     @Transactional
@@ -91,6 +101,15 @@ public class OrderController {
     }
 
     private Order requireOrder(String number){return orders.findByOrderNumber(number).orElseThrow(()->new MissingResourceException("Order not found: "+number));}
+    private RecentOrderView recentOrderView(Order order) {
+        Shipment shipment=shipments.findByOrderId(order.getId()).orElse(null);
+        ReturnRequest request=returns.findByOrderId(order.getId()).orElse(null);
+        Refund refund=request==null?null:refunds.findByReturnRequestId(request.getId()).orElse(null);
+        return new RecentOrderView(order.getOrderNumber(),order.getCreatedAt(),order.getStatus().name(),
+                new ProductView(order.getProduct().getSku(),order.getProduct().getName(),order.getProduct().getType().name(),order.getProduct().isFinalSale()),
+                shipment==null?null:new RecentShipmentView(shipment.getStatus().name(),shipment.getDeliveredAt()),
+                request==null?null:request.getStatus().name(),refund==null?null:refund.getStatus().name());
+    }
     private <E extends Enum<E>> E parse(Class<E> type,String raw){try{return Enum.valueOf(type,raw);}catch(RuntimeException e){throw new IllegalArgumentException("Invalid "+type.getSimpleName()+" value: "+raw);}}
     private OrderView view(Order order) {
         Shipment shipment=shipments.findByOrderId(order.getId()).orElse(null);

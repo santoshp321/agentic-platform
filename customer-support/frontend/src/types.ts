@@ -10,5 +10,11 @@ export type Order = {
   orderNumber: string; status: string; quantity: number; createdAt: string; product: Product
   shipment: Shipment | null; returnRequest: ReturnRequest | null; history: HistoryEntry[]
 }
+export type RecentOrder = {
+  orderNumber: string; createdAt: string; status: string; product: Product
+  shipment: { status: string; deliveredAt: string | null } | null
+  returnStatus: string | null; refundStatus: string | null
+}
+export type SelectedOrderContext = { orderNumber: string; source: 'ui' | 'natural_language' }
 export type Eligibility = { eligible: boolean; deadline: string | null; reasonCode: string | null; message: string }
 export type ApiError = { code: string; message: string }
