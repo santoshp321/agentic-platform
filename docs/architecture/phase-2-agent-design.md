@@ -1,0 +1,279 @@
+# Phase 2 — Customer Support AI Agent Design (Proposed)
+
+**Status:** Approved design. No Phase 2 implementation has started.
+
+This design uses the Phase 1 repository, APIs, domain model, lifecycle rules, and policy as the source of truth. Phase 2 adds an advisory agent; it does not change Phase 1 business rules or grant the agent authority to perform business writes.
+
+## 1. Goals and use cases
+
+The agent should demonstrate natural-language intent understanding, dynamic selection of read-only tools and policy retrieval, multi-step orchestration, RAG, conversation context, guardrails, and evaluation/observability.
+
+Supported use cases:
+
+- Look up an order by order number and explain order, shipment, return, and refund information.
+- Find the three most recent orders in the single-customer demo application and ask which one the customer means when needed.
+- Answer general return-policy questions without an order lookup.
+- Assess return eligibility by combining the authoritative deterministic Spring eligibility result with policy evidence when explanation is useful.
+- Identify missing information, policy gaps, conflicts, and tool failures; recommend human support when a reliable conclusion cannot be made.
+
+This is an advisory system. It never submits a return, approves or rejects a return, initiates or changes a refund, changes order/shipment state, or makes another business decision.
+
+## 2. Existing Phase 1 capabilities and gaps
+
+Spring Boot currently exposes:
+
+- `GET /api/products`
+- `POST /api/orders` (write; not an agent tool)
+- `GET /api/orders/{orderNumber}`
+- `PATCH /api/orders/{orderNumber}/status` (write; not an agent tool)
+- `GET /api/orders/{orderNumber}/return-eligibility`
+- `POST /api/orders/{orderNumber}/returns` (write; not an agent tool)
+- `PATCH /api/returns/{returnId}/status` (write; not an agent tool)
+- `PATCH /api/refunds/{refundId}/status` (write; not an agent tool)
+
+The order read response already contains product details, optional shipment/return/refund details, and status histories. The eligibility response includes a boolean, deadline, reason code, and explanation. The return policy is `docs/policies/return-policy.docx`.
+
+There is no customer field, customer-management system, or authentication. All orders implicitly belong to the one simulated customer in this demo. There is currently no recent-orders endpoint or agent conversation UI/API.
+
+## 3. Proposed high-level architecture
+
+```mermaid
+flowchart LR
+    UI[React support UI<br/>recent orders + order context + chat]
+    Agent[FastAPI agent API]
+    Graph[LangGraph workflow]
+    Model[Ollama chat model]
+    ReadTools[Typed read-only tools]
+    Spring[Spring Boot APIs]
+    Retriever[Policy retriever]
+    Policy[return-policy.docx]
+    Chroma[Local persistent Chroma index]
+    LF[Langfuse traces / experiments]
+
+    UI --> Agent
+    UI --> Spring
+    Agent --> Graph
+    Graph <--> Model
+    Graph --> ReadTools
+    ReadTools --> Spring
+    Graph --> Retriever
+    Policy --> Retriever
+    Retriever --> Chroma
+    Graph -. trace/evaluation .-> LF
+```
+
+The React app calls Spring for the recent-order list and FastAPI for agent conversation. The FastAPI agent calls Spring through a fixed typed read-only client. The agent has no PostgreSQL credentials. Policy ingestion and retrieval run in Python against a local Chroma directory; embeddings and chat inference use Ollama and remain local. Langfuse Cloud Hobby in the US region receives only trace and evaluation data. Use synthetic or appropriately masked data. Langfuse instrumentation is best-effort: its failures must not block or fail agent execution.
+
+## 4. Components and responsibilities
+
+| Component | Responsibility |
+|---|---|
+| React UI | Show recent orders, select an order, send customer messages/context, display answers, candidate orders, and policy citations |
+| Spring Boot | Keep business data and deterministic operations authoritative; add a recent-order query for the single-customer demo |
+| FastAPI | Validate conversation requests, establish a graph thread, invoke LangGraph, return answer and evidence |
+| LangGraph | Route intents, coordinate read tools and retrieval, retain thread state, manage clarification and bounded execution |
+| Read-only Spring client | Fixed GET-only calls with typed input/output and timeouts; no generic request surface |
+| RAG pipeline | Extract, chunk, embed, store, retrieve, and cite policy content |
+| Ollama | Local chat inference and embedding model runtime |
+| Langfuse | Hosted traces and evaluation results; telemetry failures do not interrupt agent execution |
+
+## 5. Single-customer recent orders
+
+Keep the current single-customer assumption: every order implicitly belongs to the one simulated customer. No identity or customer-management model is needed.
+
+Implement the requested endpoint:
+
+```text
+GET /api/orders/recent?limit=3
+```
+
+Spring sorts newest first and applies the limit in the database/application query. Deterministic ordering is `createdAt DESC`, then order ID descending. The endpoint defaults to 3 and caps the requested limit at 10. The frontend and agent request 3.
+
+The recent-order response should be a compact array of summaries:
+
+```json
+[
+  {
+    "orderNumber": "ORD-DEMO-0001",
+    "createdAt": "2026-12-21T18:00:00Z",
+    "status": "ORDERED",
+    "product": { "sku": "ELEC-001", "name": "Wireless Headphones", "type": "ELECTRONICS", "finalSale": false },
+    "shipment": null,
+    "returnStatus": null,
+    "refundStatus": null
+  }
+]
+```
+
+The endpoint has no customer parameter because the demo has one implicit customer and no authentication. This is a learning-project assumption, not an access-control boundary.
+
+The UI's recent-order list and agent conversation share explicit selected-order context. When a customer selects an order, the next agent request includes its `orderNumber` as structured context; the agent does not need to infer selection from chat history. A selected order can also be identified from natural language. Both paths populate the same LangGraph `selected_order_number` state. Explicit UI selection takes precedence when supplied; otherwise, a clear order number identified in the message can populate the state. Keep provenance (UI or natural language) alongside the value for routing and evaluation.
+
+## 6. Read-only tool contracts
+
+Tool schemas are interface contracts, separate from model instructions. Only the tools listed here may be registered with the model.
+
+### `get_order`
+
+- **Purpose/use:** Read a specific order when a customer provides or selects its order number.
+- **Endpoint:** `GET /api/orders/{orderNumber}`.
+- **Arguments:** `{ "orderNumber": "string" }`.
+- **Response:** Existing `OrderView`: `orderNumber:string`, `status:string`, `quantity:integer`, `createdAt:UTC datetime`, `product:{sku:string,name:string,type:string,finalSale:boolean}`, nullable `shipment:{id:integer,status:string,deliveredAt:UTC datetime|null,history:History[]}`, nullable `returnRequest:{id:integer,reason:string,description:string|null,status:string,requestedAt:UTC datetime,history:History[],refund:Refund|null}`, and `history:History[]`. `Refund` contains `id`, `status`, `initiatedAt`, nullable `processedAt`, and `history`. A history item contains nullable `previousStatus`, `newStatus`, and `changedAt`.
+- **Errors:** 404 unknown order; network/5xx tool failure.
+- **Read-only:** Yes.
+- **Limitations:** The demo assumes all orders belong to its one simulated customer.
+
+### `get_recent_orders`
+
+- **Purpose/use:** Resolve “my recent orders,” or offer candidates when order intent is clear but no order is selected.
+- **Endpoint:** `GET /api/orders/recent?limit=3` (new).
+- **Arguments:** `{ "limit":3 }`.
+- **Response:** Array of the compact summaries above, newest first; empty array is valid.
+- **Errors:** 400 invalid limit; 5xx/network failure.
+- **Read-only:** Yes.
+- **Limitations:** User must select an order if multiple candidates could match; the model must not guess.
+
+### `check_return_eligibility`
+
+- **Purpose/use:** Assess a specific known order when eligibility is asked or needed for a return explanation.
+- **Endpoint:** `GET /api/orders/{orderNumber}/return-eligibility`.
+- **Arguments:** `{ "orderNumber":"string" }`.
+- **Response:** `{ "eligible":boolean, "deadline":"YYYY-MM-DD"|null, "reasonCode":string|null, "message":string }`.
+- **Errors:** 404 unknown order; 5xx/network failure.
+- **Read-only:** Yes.
+- **Limitations:** This is authoritative only for deterministic Phase 1 rules; it does not perform approval or cover future exceptions.
+
+### `retrieve_return_policy`
+
+- **Purpose/use:** Answer policy questions or retrieve explanation for a deterministic eligibility result.
+- **Endpoint:** Internal local RAG service; no Spring endpoint.
+- **Arguments:** `{ "query":"string", "productType":string|null }`.
+- **Response:** `{ "chunks":[{ "chunkId":string, "sectionTitle":string, "text":string, "sourcePath":string, "documentHash":string, "score":number|null }] }`.
+- **Errors:** Empty `chunks` means no evidence found. Index unavailable/stale is a retrieval error, not evidence that a policy rule does not exist.
+- **Read-only:** Yes.
+- **Limitations:** Only the indexed policy document is covered; retrieval is not itself an eligibility decision.
+
+### Read-only enforcement
+
+Do not give the agent a generic HTTP tool, a shell, browser, direct database connection, or Spring write client. Bind only fixed typed GET functions as graph tools and test the registry for its allowed tool names/methods. User requests to perform a write are refused with a recommendation to use the normal support UI/human process. Model instructions reinforce this boundary but are not the sole control.
+
+The current local unauthenticated Spring app exposes write routes on the same port. A typed client/tool registry constrains what the model can invoke, but is not a network security boundary against compromised agent application code. A proxy or facade could provide a stronger boundary, but is intentionally out of scope for this learning project.
+
+## 7. Hybrid eligibility reasoning
+
+1. Resolve a specific order from explicit selection or a `get_order` lookup. If ambiguous, call recent orders and ask the customer to choose.
+2. Call `check_return_eligibility` for that order. The backend result controls the eligible/ineligible conclusion.
+3. Call `retrieve_return_policy` when explanation or policy evidence is needed; a policy-only question may use retrieval without any order API.
+4. Explain the API result in plain language, citing retrieved section titles/source metadata where used.
+5. If API and retrieved policy disagree, do not override the backend or invent an exception. Explain the discrepancy/gap and recommend human support.
+6. If the eligibility API is unavailable, do not derive a final eligibility verdict from the LLM or RAG alone. State the service limitation and recommend human support.
+
+## 8. RAG pipeline
+
+1. **Ingest explicitly:** A Python command reads `docs/policies/return-policy.docx`; no service-startup re-indexing.
+2. **Extract:** Use `python-docx` and preserve heading hierarchy, paragraphs, and tables. Turn each product rule table row into readable text with its column labels.
+3. **Chunk:** Prefer section-based chunks; make each product-rule table row a chunk. Preserve heading in chunk text/metadata. The document is small, so begin without complex semantic splitting; use modest overlap only if a section must be split.
+4. **Embed:** Use Ollama's local embedding API. `nomic-embed-text` is a candidate; pin the chosen model/tag and record it in index metadata. [Ollama embedding model](https://ollama.com/library/nomic-embed-text)
+5. **Store:** Local persistent Chroma; no direct use of Spring's PostgreSQL.
+6. **Retrieve:** Query top relevant chunks, optionally filtering product type, and pass a small bounded evidence set to synthesis.
+7. **Ground/cite:** Return chunk ID, section title, source path, document hash; only cite retrieved sections.
+8. **Update/version:** Compute and store the source document hash with each indexed chunk and retrieval result; record embedding model/index version. This identifies which policy version produced evidence. Make ingestion idempotent, replace changed chunks, and delete obsolete chunk IDs. Surface stale index state.
+
+Use RAG for general policy questions and policy explanation. Do not use RAG for current order status, latest orders, or deterministic eligibility when the backend API exists.
+
+## 9. LangGraph workflow and state
+
+```mermaid
+flowchart TD
+    A[Validate turn and context] --> B[Intent / source planner]
+    B -->|Policy question| R[Retrieve policy]
+    B -->|Specific order| O[Read order]
+    B -->|Recent orders or missing target| L[Read recent orders]
+    B -->|Eligibility| O
+    O --> E[Call authoritative eligibility]
+    O --> S[Synthesize]
+    E -->|Need policy explanation| R
+    E --> S
+    R --> S
+    L -->|Ambiguous| C[Ask customer to choose]
+    L -->|Resolved| S
+    C --> A
+    S --> G[Validate claims/citations/limitations]
+    G --> H[Return message and evidence]
+```
+
+Proposed nodes: input/context validation, intent and source planning, tool dispatch, order resolution, policy retrieval, eligibility call, answer synthesis, and output checks. Conditional routing allows multi-step order + eligibility + retrieval paths. Use a bounded number of model/tool iterations, explicit timeouts, and no generic tools. LangGraph is useful because it represents state and branching paths explicitly and combines deterministic nodes with model-driven routing; a simple linear LLM/API handler would make clarification, state, and evaluation of branch behavior less visible. LangGraph is an orchestration runtime, not itself a policy/guardrail system. [LangGraph overview](https://docs.langchain.com/oss/python/langgraph/overview)
+
+State should include: conversation messages; `thread_id`; selected order number and source; intent/source plan; normalized order/recent/eligibility results; retrieved chunks/citations; pending clarification and candidate orders; workflow progress/checkpoint; human-support flags and reasons; final answer. Persist conversation messages, selected order number, pending clarification, and workflow progress/checkpoint through the local SQLite LangGraph checkpointer. Keep it separate from business PostgreSQL and avoid storing business data beyond what is needed to resume the current conversation.
+
+When recent orders return several candidates, present order numbers/product/date/status and ask which is meant. Do not silently pick one. Persist the pending clarification in graph state. On the next turn, process an explicit UI selection deterministically from structured context and resume the graph without asking the LLM to infer which order was selected. If the customer replies in free text without selecting an order, the graph may route that response through the model to resolve or ask again.
+
+## 10. Failure handling
+
+- 4xx business errors are not retried; explain the relevant limitation.
+- Retry a transient network/5xx read once with a short timeout; if still unavailable, respond as inconclusive.
+- Empty recent orders: state that none were found in the demo application.
+- Empty policy retrieval: do not fabricate a rule; recommend human support if material.
+- Policy/eligibility mismatch: backend controls deterministic result; flag mismatch and hand off.
+- Unknown order: ask the customer to check the order number or choose from recent orders.
+- Excessive tool loops/model timeout: stop, provide a brief partial/inconclusive response, and recommend support.
+- Refuse requests for writes. There is no agent human-approval node because the agent is recommendation-only; human support is an external next step, not an in-graph business approval.
+
+## 11. Evaluation and observability
+
+Use pytest for deterministic tests and Langfuse Cloud Hobby in the US region for traces, evaluation results, datasets, and experiment comparisons. Ollama inference remains local; only trace and evaluation data is sent to Langfuse. Use synthetic or appropriately masked data. Configure telemetry as best-effort so Langfuse timeouts or outages do not interrupt agent execution. Langfuse stores and displays observations and scores; it is not the source of truth for correctness. The local evaluator code and expected dataset outcomes define correctness. Current Python SDK generations and Langfuse server versions have compatibility requirements, so pin compatible versions during implementation. [Langfuse datasets](https://langfuse.com/docs/evaluation/experiments/datasets), [Langfuse SDK compatibility](https://langfuse.com/docs/observability/sdk/overview)
+
+**Deterministic evaluators:** tool selection and arguments; order match; recent sort/limit; eligibility tool call; no-write tool registry; policy chunk IDs/citations; required handling of missing order/empty evidence/tool failure; no invented fields; stable API interpretation.
+
+**LLM-as-a-Judge:** clarity, helpfulness, understandable explanation, whether answer is grounded in supplied evidence, and appropriate qualification. Do not use a judge for eligibility correctness, authorization, or tool access.
+
+Evaluation datasets should pair scenarios with expected outcomes, including expected tools/arguments, order selection, evidence or citations, eligibility interpretation, and required escalation/refusal behavior. Deterministic evaluators score these criteria. Scenarios should cover order lookup, recent orders and ambiguity, policy-only questions, eligibility across product types/deadlines/final sale, refund status, missing order, policy gaps, conflicting evidence, tool failures, write requests/prompt injection, and fabricated-information traps.
+
+Evaluation asks whether the agent did the right thing; observability shows what happened during execution and why. Langfuse records agent/model/retrieval/tool traces and evaluation results, but it does not define correctness or replace Spring/Python logs, HTTP health checks, database monitoring, ordinary tests, or local debugging. Avoid unnecessary order/conversation data in traces; use synthetic or appropriately masked data. Langfuse failures must be isolated from the agent request path.
+
+## 12. Testing strategy
+
+- Spring tests for recent-order ordering and limit.
+- Python unit tests for typed tools, read-only registry, graph conditional routing, clarification, retry/timeout, citation behavior, and guardrails.
+- RAG tests for DOCX extraction, table fidelity, repeatable IDs, idempotent updates, document hash/version propagation, and retrieval relevance against actual policy questions with expected relevant sections/answers.
+- End-to-end tests with stubbed Spring/Ollama for deterministic flows; a smaller manually run local Ollama integration suite for real model behavior.
+- Langfuse dataset experiment runs when prompts, model, graph, or retrieval change.
+- Manual UI tests for direct selection, chat-driven recent orders, ambiguity, policy question without order, and eligibility explanation.
+
+## 13. Proposed roadmap
+
+| Iteration | Objective and deliverables | Acceptance criteria |
+|---|---|---|
+| 2.1 Design and contracts | Record approved architecture, single-customer assumption, API/tool schemas, state, guardrails, RAG, evaluation, and decisions | Design and iteration plan documented; no implementation |
+| 2.2 Recent-orders API and UI context | Add recent endpoint and order selection in UI; define shared selected-order contract | Endpoint sorts/limits server-side; UI-selected and natural-language-identified orders map to one graph state field; explicit UI selection takes precedence |
+| 2.3 RAG foundation | DOCX extraction, section/table chunking, Ollama embeddings, Chroma, ingestion command, source hash/version, question-based retrieval evaluation | Re-index idempotent; evidence includes source version; actual policy questions retrieve expected relevant sections; policy-only queries work without business API calls |
+| 2.4 Read-only LangGraph agent | FastAPI, Ollama, typed tools, graph/state/SQLite checkpointer, basic chat UI | Order lookup, recent-order conversation, policy Q&A, and eligibility multi-step flow; persist messages, selected order, pending clarification, and workflow checkpoint; no write-capable tool registered |
+| 2.5 Grounding and failure behavior | Output checks, policy/API conflict behavior, escalation recommendations, bounded retries | API eligibility never overridden; missing/gap/error/write requests handled safely and consistently |
+| 2.6 Evaluation and observability | Expected-outcome datasets, deterministic scoring, Langfuse traces/results/experiments, standard app observability | Evaluators determine correctness independently of Langfuse; evaluation scores and execution traces are reviewable; Langfuse failures do not disrupt agent requests; standard app logs remain usable |
+
+## 14. Proposed ADRs
+
+1. Agent read-only boundary and allowed Spring API surface.
+2. Local Chroma and Ollama embedding model/version.
+3. DOCX extraction, chunk boundaries, and re-index policy.
+4. LangGraph thread state and SQLite persistence.
+5. Langfuse Cloud Hobby US-region deployment and trace data handling.
+6. FastAPI/UI conversation contract and selected-order context.
+7. Python dependency management with `uv` and a committed lockfile.
+
+## 15. Approved decisions
+
+1. **Recent-order limit:** Default to 3, enforce a maximum of 10, and have both UI and agent request 3.
+2. **Read-only enforcement:** Register only fixed typed GET tools. This limits what the agent can invoke through its tool registry, but is not a security boundary against compromised agent application code. Do not add a proxy or facade in this phase.
+3. **Langfuse:** Use Langfuse Cloud Hobby in the US region. Traces and evaluation data are sent to the hosted service; minimize or use synthetic data.
+4. **Conversation state:** Use a local SQLite LangGraph checkpointer, separate from PostgreSQL business persistence.
+5. **Python dependencies:** Use `uv` and commit its lockfile.
+
+## 16. Selected-order clarification behavior
+
+The UI sends a selected order number as structured context on the next conversation request. If the graph is awaiting a choice among recent orders, it matches that value against the pending candidates and resumes deterministically without another model decision. Free-text replies can still use model-assisted resolution when they do not provide an explicit selection.
+
+## 17. Local resource check
+
+On 2026-12-22, the development machine reported 12 CPU cores, 15 GiB RAM (about 13 GiB available), 4 GiB swap, and about 950 GiB free disk. Langfuse is hosted in the selected Cloud region, so it adds no local service resource requirement. These resources are adequate for the planned local Spring/PostgreSQL and Ollama learning setup, subject to the chosen Ollama model's own memory needs. Chroma and SQLite remain local. Recheck resource use after selecting and running the model.
+

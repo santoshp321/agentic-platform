@@ -15,14 +15,14 @@ Status: proposed for review. No API implementation has started.
 
 | Method and path | Purpose | Request | Success |
 |---|---|---|---|
-| `GET /products` | List products available to select when creating an order | — | `200` product list |
-| `POST /orders` | Create an order containing one selected product and quantity one | `{ "productSku": "ELEC-001" }` | `201` order view |
-| `GET /orders/{orderNumber}` | Retrieve order, product, shipment, return and refund summary when present | — | `200` order view |
-| `PATCH /orders/{orderNumber}/status` | Request an order lifecycle transition. The backend coordinates related shipment changes when required. | `{ "status": "IN_PROGRESS" }`, `SHIPPED`, `DELIVERED`, or `CANCELLED` | `200` updated order/shipment view |
-| `GET /orders/{orderNumber}/return-eligibility` | Check current deterministic policy eligibility | — | `200` with `eligible`, deadline when known, and reason code/message |
-| `POST /orders/{orderNumber}/returns` | Request a return | `{ "reason": "CHANGED_MIND", "description": "..." }` | `201` return view |
-| `PATCH /returns/{returnId}/status` | Simulate the subsequent return decision. Approval creates an initiated refund. | `{ "status": "APPROVED" }` or `{ "status": "REJECTED" }` | `200` return/refund view |
-| `PATCH /refunds/{refundId}/status` | Simulate terminal refund outcome | `{ "status": "REFUND_SUCCESS" }` or `{ "status": "REFUND_FAILED" }` | `200` refund view |
+| `GET /api/products` | List products available to select when creating an order | — | `200` product list |
+| `POST /api/orders` | Create an order containing one selected product and quantity one | `{ "productSku": "ELEC-001" }` | `201` order view |
+| `GET /api/orders/{orderNumber}` | Retrieve order, product, shipment, return and refund summary when present | — | `200` order view |
+| `PATCH /api/orders/{orderNumber}/status` | Request an order lifecycle transition. The backend coordinates related shipment changes when required. | `{ "status": "IN_PROGRESS" }`, `SHIPPED`, `DELIVERED`, or `CANCELLED` | `200` updated order/shipment view |
+| `GET /api/orders/{orderNumber}/return-eligibility` | Check current deterministic policy eligibility | — | `200` with `eligible`, deadline when known, and reason code/message |
+| `POST /api/orders/{orderNumber}/returns` | Request a return | `{ "reason": "CHANGED_MIND", "description": "..." }` | `201` return view |
+| `PATCH /api/returns/{returnId}/status` | Simulate the subsequent return decision. Approval creates an initiated refund. | `{ "status": "APPROVED" }` or `{ "status": "REJECTED" }` | `200` return/refund view |
+| `PATCH /api/refunds/{refundId}/status` | Simulate terminal refund outcome | `{ "status": "REFUND_SUCCESS" }` or `{ "status": "REFUND_FAILED" }` | `200` refund view |
 
 ## Domain lifecycle references
 
@@ -30,7 +30,7 @@ The authoritative entity lifecycles, valid transitions, and transition condition
 
 The API layer must enforce those existing rules and must not introduce alternative lifecycle definitions.
 
-The `PATCH /orders/{orderNumber}/status` endpoint is the single client-facing entry point for order progression. It delegates to the application/workflow service, which coordinates the relevant Order and Shipment domain operations when a transition affects both entities.
+The `PATCH /api/orders/{orderNumber}/status` endpoint is the single client-facing entry point for order progression. It delegates to the application/workflow service, which coordinates the relevant Order and Shipment domain operations when a transition affects both entities.
 
 Order and Shipment retain responsibility for validating their respective state transitions. Related state changes and their history records must be persisted atomically.
 
