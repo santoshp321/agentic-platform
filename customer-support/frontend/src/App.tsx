@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { api } from './api'
-import type { Eligibility, Order, Product, RecentOrder, SelectedOrderContext } from './types'
+import type { AgentChatResponse, Eligibility, Order, Product, RecentOrder, SelectedOrderContext } from './types'
 
 const reasons = ['DAMAGED', 'DEFECTIVE', 'WRONG_ITEM', 'CHANGED_MIND', 'OTHER']
 const orderTransitions: Record<string, string[]> = {
@@ -40,6 +40,13 @@ export default function App() {
   const [recentError, setRecentError] = useState('')
   const [recentLoading, setRecentLoading] = useState(true)
   const [selectedOrderContext, setSelectedOrderContext] = useState<SelectedOrderContext | null>(null)
+  const [clearSelectedOrderPending, setClearSelectedOrderPending] = useState(false)
+  const [chatThreadId, setChatThreadId] = useState(() => sessionStorage.getItem('agent-thread-id') ?? '')
+  const [chatInput, setChatInput] = useState('')
+  const [chatBusy, setChatBusy] = useState(false)
+  const [chatError, setChatError] = useState('')
+  const [chatTurns, setChatTurns] = useState<Array<{ question: string; response: AgentChatResponse }>>([])
+  const [pendingSelection, setPendingSelection] = useState<RecentOrder[] | null>(null)
 
   useEffect(() => {
     api.getProducts().then(items => { setProducts(items); if (items.length) setSelectedSku(items[0].sku) })
@@ -86,6 +93,32 @@ export default function App() {
     try { await action(); setNotice(message); await loadOrder(order.orderNumber) }
     catch (e) { setError(e instanceof Error ? e.message : 'The action failed.') }
     finally { setBusy(false) }
+  }
+
+  async function sendAgentMessage(message = chatInput, explicitSelection?: string) {
+    const trimmed = message.trim()
+    if (!trimmed || chatBusy) return
+    setChatBusy(true); setChatError('')
+    try {
+      const selected = explicitSelection ?? selectedOrderContext?.orderNumber
+      const response = await api.agentChat({
+        ...(chatThreadId ? { threadId: chatThreadId } : {}),
+        message: trimmed,
+        ...(explicitSelection !== undefined ? { selectedOrderNumber: explicitSelection } : selected ? { selectedOrderNumber: selected } : clearSelectedOrderPending ? { selectedOrderNumber: null } : {}),
+      })
+      setChatThreadId(response.threadId); sessionStorage.setItem('agent-thread-id', response.threadId)
+      setChatTurns(previous => [...previous, { question: trimmed, response }])
+      setPendingSelection(response.pendingOrderSelection)
+      setClearSelectedOrderPending(false)
+      if (response.selectedOrderNumber) setSelectedOrderContext({ orderNumber: response.selectedOrderNumber, source: response.selectedOrderSource === 'UI' ? 'ui' : 'natural_language' })
+      setChatInput('')
+    } catch (e) { setChatError(e instanceof Error ? e.message : 'Could not contact the agent.') }
+    finally { setChatBusy(false) }
+  }
+
+  function clearAgentContext() {
+    setChatThreadId(''); sessionStorage.removeItem('agent-thread-id')
+    setChatTurns([]); setPendingSelection(null); setSelectedOrderContext(null); setClearSelectedOrderPending(true)
   }
 
   const validTransitions = order ? orderTransitions[order.status] ?? [] : []
@@ -164,6 +197,20 @@ export default function App() {
         {order.returnRequest && <History title="Return" entries={order.returnRequest.history} />}
         {order.returnRequest?.refund && <History title="Refund" entries={order.returnRequest.refund.history} />}</section>
     </>}
+    <section className="panel agent-panel" aria-labelledby="agent-title">
+      <div className="section-heading"><div><p className="eyebrow">READ-ONLY AI ASSISTANT</p><h2 id="agent-title">Ask about orders or the return policy</h2></div><button type="button" className="secondary" onClick={clearAgentContext}>New conversation</button></div>
+      {selectedOrderContext && <p className="agent-context">Current order context: <strong>{selectedOrderContext.orderNumber}</strong> · {selectedOrderContext.source === 'ui' ? 'selected in the UI' : 'identified in conversation'} <button className="text-button" type="button" onClick={() => { setSelectedOrderContext(null); setClearSelectedOrderPending(true) }}>Clear</button></p>}
+      <div className="agent-messages" aria-live="polite">
+        {chatTurns.map((turn, index) => <article className="agent-turn" key={`${turn.response.threadId}-${index}`}><p className="agent-question">You: {turn.question}</p><p>{turn.response.answer}</p>
+          {turn.response.citations.length > 0 && <ul className="agent-citations">{turn.response.citations.map(citation => <li key={citation.chunkId}>{citation.sectionTitle} <span>· document {citation.documentHash.slice(0, 12)}</span></li>)}</ul>}
+          {turn.response.needsHumanSupport && <p className="agent-escalation">Please contact human customer support for help with this case.</p>}
+        </article>)}
+        {pendingSelection && <div className="agent-candidates"><p>Please select one of these orders to continue:</p>{pendingSelection.map(candidate => <button type="button" className="secondary" disabled={chatBusy} key={candidate.orderNumber} onClick={() => void sendAgentMessage(`Please continue with ${candidate.orderNumber}.`, candidate.orderNumber)}>{candidate.orderNumber} · {candidate.product.name} · {candidate.status.replaceAll('_', ' ')}</button>)}</div>}
+      </div>
+      {chatError && <p className="message error" role="alert">{chatError}</p>}
+      <form className="agent-compose" onSubmit={event => { event.preventDefault(); void sendAgentMessage() }}><label className="sr-only" htmlFor="agent-message">Message the support agent</label><textarea id="agent-message" rows={2} maxLength={8000} value={chatInput} onChange={event => setChatInput(event.target.value)} placeholder="Where is my order? Can I return this item?" /><button disabled={chatBusy || !chatInput.trim()}>{chatBusy ? 'Thinking…' : 'Send'}</button></form>
+      <p className="muted">The assistant can explain information and recommend next steps. It cannot change orders, returns, or refunds.</p>
+    </section>
     {!order && !error && <section className="empty-state"><div className="empty-icon">⌕</div><h2>Find an order to begin</h2><p>Enter an order number to view its status, shipment, and return options.</p></section>}
     <footer>Statuses and refund outcomes are simulated for learning purposes.</footer>
   </main>

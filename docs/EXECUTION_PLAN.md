@@ -19,8 +19,8 @@ Future phase details will be refined when their prerequisites and learning goals
 ## Current position
 
 Current phase: **Phase 2 — AI Customer Support Agent**  
-Current iteration: **2.4 — Read-only LangGraph agent and conversation UI (scope review)**
-Status: **Phase 1 complete; Phase 2.1 and 2.3 complete; 2.2 selection verification pending; 2.4 implementation awaits design approval**
+Current iteration: **2.4 — Read-only LangGraph agent and conversation UI**
+Status: **Phase 1 complete; Phase 2.1 and 2.3 complete; 2.2 selection verification pending; 2.4 implementation in progress**
 
 Iteration completion is based on its documented acceptance criteria and review, not merely on producing files or code. Update this plan when an iteration is reviewed and accepted.
 

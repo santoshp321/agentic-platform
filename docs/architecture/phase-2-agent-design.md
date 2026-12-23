@@ -1,6 +1,6 @@
 # Phase 2 — Customer Support AI Agent Design (Proposed)
 
-**Status:** Approved design. Iterations 2.1 and 2.3 are complete; iteration 2.2 selected-order interaction verification remains pending. Iteration 2.4 is next.
+**Status:** Approved design. Iterations 2.1 and 2.3 are complete; 2.2 selected-order interaction verification remains pending; iteration 2.4 implementation is in progress.
 
 This design uses the Phase 1 repository, APIs, domain model, lifecycle rules, and policy as the source of truth. Phase 2 adds an advisory agent; it does not change Phase 1 business rules or grant the agent authority to perform business writes.
 
@@ -107,7 +107,7 @@ The recent-order response should be a compact array of summaries:
 
 The endpoint has no customer parameter because the demo has one implicit customer and no authentication. This is a learning-project assumption, not an access-control boundary.
 
-The UI's recent-order list and agent conversation share explicit selected-order context. When a customer selects an order, the next agent request includes its `orderNumber` as structured context; the agent does not need to infer selection from chat history. A selected order can also be identified from natural language. Both paths populate the same LangGraph `selected_order_number` state. Explicit UI selection takes precedence when supplied; otherwise, a clear order number identified in the message can populate the state. Keep provenance (UI or natural language) alongside the value for routing and evaluation.
+The UI's recent-order list and agent conversation share explicit selected-order context. When a customer selects an order, the next agent request includes its `orderNumber` as structured context; the agent does not need to infer selection from chat history. A selected order can also be identified from natural language. Both paths populate the same LangGraph `selected_order_number` state. Explicit UI selection takes precedence when supplied; otherwise, a clear order number identified in the message can populate the state. Keep provenance (UI or natural language) alongside the value for routing and evaluation. When the graph is resolving an existing pending candidate-selection clarification, accept the supplied order only if its number is in the persisted candidate list. An out-of-list order must not silently resolve the clarification; retain the pending choices and ask the customer to select one of them.
 
 ## 6. Read-only tool contracts
 
@@ -127,7 +127,7 @@ Tool schemas are interface contracts, separate from model instructions. Only the
 
 - **Purpose/use:** Resolve “my recent orders,” or offer candidates when order intent is clear but no order is selected.
 - **Endpoint:** `GET /api/orders/recent?limit=3` (implemented in iteration 2.2).
-- **Arguments:** `{ "limit":3 }`.
+- **Arguments:** None. The agent tool always requests `limit=3`; the model cannot increase or vary the result size.
 - **Response:** Array of the compact summaries above, newest first; empty array is valid.
 - **Errors:** 400 invalid limit; 5xx/network failure.
 - **Read-only:** Yes.
@@ -208,7 +208,7 @@ Proposed nodes: input/context validation, intent and source planning, tool dispa
 
 State should include: conversation messages; `thread_id`; selected order number and source; intent/source plan; normalized order/recent/eligibility results; retrieved chunks/citations; pending clarification and candidate orders; workflow progress/checkpoint; human-support flags and reasons; final answer. Persist conversation messages, selected order number, pending clarification, and workflow progress/checkpoint through the local SQLite LangGraph checkpointer. Keep it separate from business PostgreSQL and avoid storing business data beyond what is needed to resume the current conversation.
 
-When recent orders return several candidates, present order numbers/product/date/status and ask which is meant. Do not silently pick one. Persist the pending clarification in graph state. On the next turn, process an explicit UI selection deterministically from structured context and resume the graph without asking the LLM to infer which order was selected. If the customer replies in free text without selecting an order, the graph may route that response through the model to resolve or ask again.
+When recent orders return several candidates, present order numbers/product/date/status and ask which is meant. Do not silently pick one. Persist the pending clarification in graph state. On the next turn, process an explicit UI selection deterministically from structured context and resume the graph without asking the LLM to infer which order was selected, but only when that order number is one of the persisted candidates. For an out-of-list selection, keep the clarification pending and ask the customer to choose one of the offered candidates. If the customer replies in free text without selecting an order, the graph may route that response through the model to resolve or ask again.
 
 ### FastAPI conversation contract (iteration 2.4 proposal)
 
@@ -224,7 +224,7 @@ Request JSON:
 }
 ```
 
-`threadId` is optional on the first turn; FastAPI creates a UUID and returns it. Later turns send that ID so LangGraph resumes the SQLite checkpoint. `message` must contain non-whitespace text. `selectedOrderNumber` is optional: a supplied order number is an explicit UI selection and takes precedence over natural-language order identification; `null` explicitly clears the UI selection; omission leaves order resolution to graph state and the message. Both UI-selected and model-identified values populate the same `selected_order_number` field, with a `selected_order_source` value of `UI` or `NATURAL_LANGUAGE`.
+`threadId` is optional on the first turn; FastAPI creates a UUID and returns it. Later turns send that ID so LangGraph resumes the SQLite checkpoint. `message` must contain non-whitespace text. `selectedOrderNumber` is optional: a supplied order number is an explicit UI selection and takes precedence over natural-language order identification; `null` explicitly clears the UI selection; omission leaves order resolution to graph state and the message. Both UI-selected and model-identified values populate the same `selected_order_number` field, with a `selected_order_source` value of `UI` or `NATURAL_LANGUAGE`. While resolving a pending candidate-selection clarification, the order number must match a saved candidate; otherwise, retain the clarification and ask the customer to choose from the listed candidates.
 
 Response JSON:
 
@@ -247,9 +247,9 @@ Response JSON:
 }
 ```
 
-`pendingOrderSelection` is either `null` or a list of recent-order summaries when the customer must choose. A pending clarification is saved in the graph checkpoint. FastAPI returns `422` for invalid request fields. Backend, model, or retrieval outages are handled as an inconclusive answer with `needsHumanSupport: true`; they must not create a business write. The browser stores the returned `threadId` for the current tab and sends it on subsequent turns.
+`pendingOrderSelection` is either `null` or a list of recent-order summaries when the customer must choose. A pending clarification is saved in the graph checkpoint. FastAPI returns `422` for invalid request fields. Backend, model, or retrieval outages are handled as an inconclusive answer with `needsHumanSupport: true`; they must not create a business write. The browser stores the returned `threadId` for the current tab and sends it on subsequent turns. This API has no authentication and assumes one local user. `threadId` is only a conversation/checkpoint identifier; it is not authentication or authorization. Do not expose this service beyond local development without adding an appropriate access-control boundary.
 
-The proposed local chat model is the already-installed `deepseek-r1:8b`, selected through `OLLAMA_CHAT_MODEL` with this value as the default. The user's Ollama model listing reports tool capability for this tag. LangChain's `ChatOllama` supports binding tools when the selected Ollama model supports tool calling; the graph still registers only the fixed GET-only business tools. Tool selection and argument accuracy must be verified in the 2.4 tests before considering this model adequate. [ChatOllama tool binding](https://reference.langchain.com/python/langchain-ollama/chat_models/ChatOllama/bind_tools)
+The proposed local chat model is the already-installed `deepseek-r1:8b`, selected through `OLLAMA_CHAT_MODEL` with this value as the default. The user's Ollama model listing reports tool capability for this tag. LangChain's `ChatOllama` supports binding tools when the selected Ollama model supports tool calling; the graph still registers only the fixed GET-only business tools. Iteration 2.4 acceptance requires tests to verify correct tool selection, valid arguments, and complete multi-step workflows with this model. If it fails these checks, evaluate another local model; do not weaken the read-only tool contracts or business rules to accommodate it. [ChatOllama tool binding](https://reference.langchain.com/python/langchain-ollama/chat_models/ChatOllama/bind_tools)
 
 Use the synchronous FastAPI route, synchronous `httpx` read client, `ChatOllama`, and SQLite `SqliteSaver` for the initial local implementation. This keeps the single-user learning flow straightforward and avoids introducing asynchronous orchestration complexity. LangGraph persistence is thread-scoped and supports resuming graph state when the same `threadId` is sent again. [LangGraph persistence](https://docs.langchain.com/oss/python/langgraph/persistence)
 
@@ -266,7 +266,7 @@ Use the synchronous FastAPI route, synchronous `httpx` read client, `ChatOllama`
 
 ## 11. Evaluation and observability
 
-Use pytest for deterministic tests and Langfuse Cloud Hobby in the US region for traces, evaluation results, datasets, and experiment comparisons. Ollama inference remains local; only trace and evaluation data is sent to Langfuse. Use synthetic or appropriately masked data. Configure telemetry as best-effort so Langfuse timeouts or outages do not interrupt agent execution. Langfuse stores and displays observations and scores; it is not the source of truth for correctness. The local evaluator code and expected dataset outcomes define correctness. Current Python SDK generations and Langfuse server versions have compatibility requirements, so pin compatible versions during implementation. [Langfuse datasets](https://langfuse.com/docs/evaluation/experiments/datasets), [Langfuse SDK compatibility](https://langfuse.com/docs/observability/sdk/overview)
+Use pytest for deterministic tests and Langfuse Cloud Hobby in the US region for traces, evaluation results, datasets, and experiment comparisons. Ollama inference remains local; only trace and evaluation data is sent to Langfuse. Use synthetic or appropriately masked data. Configure telemetry as best-effort so Langfuse timeouts or outages do not interrupt agent execution. Deterministic tests and expected outcomes establish correctness. Langfuse only stores and helps inspect traces and evaluator results; Langfuse scores, including LLM-as-a-Judge scores, do not determine whether the agent is correct. Current Python SDK generations and Langfuse server versions have compatibility requirements, so pin compatible versions during implementation. [Langfuse datasets](https://langfuse.com/docs/evaluation/experiments/datasets), [Langfuse SDK compatibility](https://langfuse.com/docs/observability/sdk/overview)
 
 **Deterministic evaluators:** tool selection and arguments; order match; recent sort/limit; eligibility tool call; no-write tool registry; policy chunk IDs/citations; required handling of missing order/empty evidence/tool failure; no invented fields; stable API interpretation.
 
@@ -292,7 +292,7 @@ Evaluation asks whether the agent did the right thing; observability shows what 
 | 2.1 Design and contracts | Record approved architecture, single-customer assumption, API/tool schemas, state, guardrails, RAG, evaluation, and decisions | Design and iteration plan documented; no implementation |
 | 2.2 Recent-orders API and UI context | Add recent endpoint and order selection in UI; define shared selected-order contract | Endpoint sorts/limits server-side; UI-selected and natural-language-identified orders map to one graph state field; explicit UI selection takes precedence |
 | 2.3 RAG foundation | DOCX extraction, section/table chunking, Ollama embeddings, Chroma, ingestion command, source hash/version, question-based retrieval evaluation | Re-index idempotent; evidence includes source version; actual policy questions retrieve expected relevant sections; policy-only queries work without business API calls |
-| 2.4 Read-only LangGraph agent | FastAPI, Ollama, typed tools, graph/state/SQLite checkpointer, basic chat UI | Order lookup, recent-order conversation, policy Q&A, and eligibility multi-step flow; persist messages, selected order, pending clarification, and workflow checkpoint; no write-capable tool registered |
+| 2.4 Read-only LangGraph agent | FastAPI, Ollama, typed tools, graph/state/SQLite checkpointer, basic chat UI | Order lookup, recent-order conversation, policy Q&A, and eligibility multi-step flow; persist messages, selected order, pending clarification, and workflow checkpoint; verify model tool choice, argument correctness, and multi-step workflows; no write-capable tool registered |
 | 2.5 Grounding and failure behavior | Output checks, policy/API conflict behavior, escalation recommendations, bounded retries | API eligibility never overridden; missing/gap/error/write requests handled safely and consistently |
 | 2.6 Evaluation and observability | Expected-outcome datasets, deterministic scoring, Langfuse traces/results/experiments, standard app observability | Evaluators determine correctness independently of Langfuse; evaluation scores and execution traces are reviewable; Langfuse failures do not disrupt agent requests; standard app logs remain usable |
 
@@ -317,7 +317,7 @@ Evaluation asks whether the agent did the right thing; observability shows what 
 
 ## 16. Selected-order clarification behavior
 
-The UI sends a selected order number as structured context on the next conversation request. If the graph is awaiting a choice among recent orders, it matches that value against the pending candidates and resumes deterministically without another model decision. Free-text replies can still use model-assisted resolution when they do not provide an explicit selection.
+The UI sends a selected order number as structured context on the next conversation request. If the graph is awaiting a choice among recent orders, it accepts that number only when it matches one of the persisted candidates, then resumes deterministically without another model decision. An out-of-list selection leaves the clarification pending and the graph asks the customer to choose one of the offered candidates. Free-text replies can still use model-assisted resolution when they do not provide an explicit selection.
 
 ## 17. Local resource check
 

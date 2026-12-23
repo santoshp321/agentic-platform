@@ -1,4 +1,4 @@
-import type { ApiError, Eligibility, Order, Product, RecentOrder, Refund, ReturnRequest } from './types'
+import type { AgentChatResponse, ApiError, Eligibility, Order, Product, RecentOrder, Refund, ReturnRequest } from './types'
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(`/api${path}`, {
@@ -23,4 +23,13 @@ export const api = {
   requestReturn: (orderNumber: string, reason: string, description: string) => request<ReturnRequest>(`/orders/${encodeURIComponent(orderNumber)}/returns`, { method: 'POST', body: JSON.stringify({ reason, description: description || null }) }),
   returnStatus: (id: number, status: string) => request<ReturnRequest>(`/returns/${id}/status`, { method: 'PATCH', body: JSON.stringify({ status }) }),
   refundStatus: (id: number, status: string) => request<Refund>(`/refunds/${id}/status`, { method: 'PATCH', body: JSON.stringify({ status }) }),
+  agentChat: async (body: { threadId?: string; message: string; selectedOrderNumber?: string | null }) => {
+    const response = await fetch('/agent/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+    if (!response.ok) {
+      let error = `Agent request failed (${response.status}).`
+      try { const payload = await response.json() as { detail?: string }; error = payload.detail ?? error } catch { /* fallback */ }
+      throw new Error(error)
+    }
+    return response.json() as Promise<AgentChatResponse>
+  },
 }

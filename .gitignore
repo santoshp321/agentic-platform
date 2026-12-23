@@ -13,3 +13,6 @@ customer-support/.venv/
 customer-support/__pycache__/
 customer-support/.pytest_cache/
 customer-support/data/
+__pycache__/
+*.py[cod]
+customer-support/agent/data/agent-checkpoints.sqlite*
