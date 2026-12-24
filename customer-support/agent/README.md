@@ -52,7 +52,9 @@ Create a Langfuse Cloud Hobby project in the US region, then copy `.env.example`
 
 Start the React application separately from `customer-support/frontend` using `npm run dev`. Vite proxies `/api` to Spring Boot on port 8080 and `/agent` to FastAPI on port 8000. The UI stores the current conversation identifier in browser session storage; the agent stores conversation checkpoints in `data/agent-checkpoints.sqlite`.
 
-The Langfuse integration uses background batched export with a two-second exporter timeout. Span masking removes prompt/input/output and exception text before export, so traces retain operation names and timing but do not contain full model/tool payloads. This is agent execution tracing; it does not collect host CPU/memory, API health, request rates, or infrastructure metrics. Uvicorn logs remain the local path for full exception details.
+The Langfuse integration uses background batched export with a two-second exporter timeout. See [What to expect in a Langfuse trace](#what-to-expect-in-a-langfuse-trace) for the fields and their diagnostic purpose. In development only, the root observation includes redacted user-message and assistant-answer text. Raw generation context, order identifiers, tool arguments/results, and exception messages remain masked in every environment. This is agent execution tracing; it does not collect host CPU/memory, API health, request rates, or infrastructure metrics. Uvicorn logs remain the local path for detailed exception diagnosis.
+
+`OTEL_SERVICE_NAME` identifies the emitting application in OpenTelemetry resource metadata; use a stable value such as `customer-support-agent` and separate deployment environments with `LANGFUSE_ENVIRONMENT` (for example `development`, `staging`, or `production`). `LANGFUSE_RELEASE` can identify the deployed application revision.
 
 Configuration can be overridden with environment variables:
 
@@ -63,11 +65,37 @@ Configuration can be overridden with environment variables:
 | `LANGFUSE_PUBLIC_KEY` | Unset; tracing disabled | Langfuse project public key |
 | `LANGFUSE_SECRET_KEY` | Unset; tracing disabled | Langfuse project secret key; keep local and private |
 | `LANGFUSE_BASE_URL` | `https://us.cloud.langfuse.com` | Approved Langfuse Cloud US endpoint |
+| `OTEL_SERVICE_NAME` | `customer-support-agent` | Stable application/service identity on trace resource metadata |
+| `LANGFUSE_ENVIRONMENT` | `development` | Langfuse environment used to separate deployments |
+| `LANGFUSE_RELEASE` | `0.1.0` | Application revision label; set to the deployed commit/tag in production |
 | `SUPPORT_API_BASE_URL` | `http://localhost:8080/api` | Spring read API base URL |
 | `SUPPORT_API_TIMEOUT_SECONDS` | `8` | Timeout for a Spring read call |
 | `AGENT_CHECKPOINT_PATH` | `data/agent-checkpoints.sqlite` | SQLite LangGraph checkpoint file |
 | `POLICY_INDEX_PATH` | `data/chroma` | Local Chroma index |
 | `POLICY_DOCUMENT_PATH` | repository `docs/policies/return-policy.docx` | Policy source used for stale-index checks |
+
+## What to expect in a Langfuse trace
+
+Each chat turn that reaches the chat handler creates a root **AGENT** observation named `process-customer-support-chat`. The Langfuse trace name is `customer-support-chat`; its session ID is the conversation thread ID. This groups turns from the same conversation. The name is defined as `CHAT_TRACE_NAME` in `src/customer_support_agent/api.py`.
+
+| Trace field or observation | What it contains | Why it helps |
+| --- | --- | --- |
+| `metadata.resourceAttributes.service.name` | `customer-support-agent` by default (`OTEL_SERVICE_NAME` overrides it) | Identifies which application emitted the trace when several services share a Langfuse project. |
+| Trace `environment` and `release` | `development` and `0.1.0` by default; configurable with `LANGFUSE_ENVIRONMENT` and `LANGFUSE_RELEASE` | Separates local, staging, and production runs and identifies the deployed revision. |
+| Root `input` | `messageProvided`, `messageLength`, `selectedOrderContextProvided`, `selectedOrderSource`, `pendingClarification`; in development, `redactedUserMessage` | Shows structured context in all environments and the redacted user question in development. |
+| Root `metadata` | `serviceName`, configured `chatModel` | Makes the emitting service and configured model visible on the request root. |
+| Root `output` | `answerProduced`, `selectedOrderContextUsed`, `selectedOrderSource`, `workflowOutcome`, `graphExecuted`, `modelCallCount`, `toolRequestCount`, `toolRequests`, `toolExecutionCount`, `toolExecutions`, `citationCount`, `needsHumanSupport`; in development, `redactedAssistantAnswer` | Shows the path taken and whether a tool was requested, executed, or returned an error. Tool entries contain only registered names and normalized outcomes. The redacted user-facing answer is included only in development. |
+| `ChatOllama` **GENERATION** observation | Configured model name and token usage when Ollama reports it; prompt and response are masked | Shows model/token activity and generation duration without sending full messages. |
+| `assistant`, `route`, `langgraph-workflow` observations | Step names and duration; payloads are masked | Shows whether time was spent in the model/assistant path and the overall graph. Tool names requested/executed are summarized on the root. |
+| `retrieve-return-policy` **RETRIEVER** observation | Chunk count, section titles, document hashes | Shows whether policy evidence was retrieved and which policy version/sections were used, without recording the query or passage text. |
+
+`workflowOutcome` is `completed`, `completed_with_tool_error`, `human_support_required`, or `awaiting_valid_order_selection`. On graph exceptions, the root records an error outcome and exception type; the exception message stays in local Uvicorn logs. Empty `toolRequests` and `toolExecutions` mean the current turn did not request or execute a tool. They do not establish that the answer was correct; deterministic evaluation covers correctness.
+
+In development, root user/assistant text is transformed before export by local pattern-based redaction for order numbers, email addresses, phone/card-like numbers, street-address patterns, and labelled names. This catches common direct identifiers but cannot reliably detect arbitrary names, unusual address formats, or every sensitive detail. Use synthetic data and do not enter real personal data. In production, these two text fields are omitted.
+
+Full model-generation context and output remain masked in every environment. Tool arguments and results remain masked too; only root tool names/outcomes and the safe policy-retrieval summary are retained. For example, a recent-order question should show `get_recent_orders` in `toolRequests` if the model selected it and in `toolExecutions` with its outcome if it ran. If both arrays are empty, the trace shows that no tool was selected/executed for that turn. In development, the redacted root question and answer help inspect the user-facing exchange, while the full internal prompt—including system instructions and tool/policy context—stays out of Langfuse.
+
+Requests rejected before the chat handler (such as invalid request JSON) and failures that occur before the root observation starts are not represented in Langfuse. Use application/Uvicorn logs for those cases and for detailed exception messages. Langfuse is not host, API-health, request-rate, or infrastructure monitoring.
 
 The agent exposes `GET /health` and `POST /agent/chat`. `/health` confirms that FastAPI is running; it does not check Ollama, Spring Boot, or Chroma availability. Unexpected graph failures are logged with a traceback in the Uvicorn terminal while the API returns a safe support message to the UI. It has no authentication and is intended for local development only. Its registered business tools use fixed Spring GET routes; they do not provide a security boundary against compromised Python application code.
 

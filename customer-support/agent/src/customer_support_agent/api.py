@@ -2,27 +2,63 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import sqlite3
 from contextlib import asynccontextmanager
 from typing import Literal
 from uuid import UUID, uuid4
 
 from fastapi import FastAPI
-from langchain_core.messages import HumanMessage
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langgraph.checkpoint.sqlite import SqliteSaver
 from pydantic import BaseModel, ConfigDict, Field
 
 from customer_support_agent.graph import create_graph, natural_order_candidate, parse_policy_citations
-from customer_support_agent.settings import AGENT_CHECKPOINT_PATH
+from customer_support_agent.settings import AGENT_CHECKPOINT_PATH, OLLAMA_CHAT_MODEL
 from customer_support_agent.telemetry import (
+    DEFAULT_SERVICE_NAME,
     close_langfuse_tracing,
     create_langfuse_tracing,
+    development_text_field,
     safe_observation,
     safe_session_context,
     safe_update_observation,
 )
 
 logger = logging.getLogger(__name__)
+CHAT_TRACE_NAME = "process-customer-support-chat"
+
+TRACE_TOOL_NAMES = frozenset({
+    "get_order", "get_recent_orders", "check_return_eligibility", "retrieve_return_policy",
+})
+
+
+def _safe_tool_name(raw_name: object) -> str:
+    return raw_name if isinstance(raw_name, str) and raw_name in TRACE_TOOL_NAMES else "unregistered_tool"
+
+
+def summarize_tool_requests(messages: list) -> list[str]:
+    """Record only requested tool names, never model-generated arguments."""
+    names = []
+    for message in messages:
+        if not isinstance(message, AIMessage):
+            continue
+        for call in message.tool_calls:
+            names.append(_safe_tool_name(call.get("name")))
+    return names
+
+
+def summarize_tool_executions(messages: list) -> list[dict[str, str]]:
+    """Return executed tool names and normalized outcomes, never arguments/results."""
+    summaries = []
+    for message in messages:
+        if not isinstance(message, ToolMessage):
+            continue
+        name = _safe_tool_name(getattr(message, "name", None))
+        raw_status = getattr(message, "status", None)
+        outcome = raw_status if raw_status in {"success", "error"} else "unknown"
+        summaries.append({"name": name, "outcome": outcome})
+    return summaries
 
 
 class ChatRequest(BaseModel):
@@ -75,6 +111,7 @@ def create_app(graph=None, checkpoint_path=AGENT_CHECKPOINT_PATH) -> FastAPI:
         config = {"configurable": {"thread_id": str(thread_id)}, "recursion_limit": 12}
         old = app.state.graph.get_state(config)
         old_values = old.values if old else {}
+        prior_message_count = len(old_values.get("messages") or [])
         pending = old_values.get("pending_order_candidates") or []
         selected = old_values.get("selected_order_number")
         source = old_values.get("selected_order_source")
@@ -86,6 +123,40 @@ def create_app(graph=None, checkpoint_path=AGENT_CHECKPOINT_PATH) -> FastAPI:
             candidate_numbers = {item.get("orderNumber") for item in pending}
             if incoming not in candidate_numbers:
                 answer = "Please choose one of the orders listed above by its order number."
+                safe_input = {
+                    "messageProvided": bool(request.message.strip()),
+                    "messageLength": len(request.message),
+                    "selectedOrderContextProvided": request.selected_order_number is not None,
+                    "selectedOrderSource": "UI" if request.selected_order_number else None,
+                    "pendingClarification": True,
+                    **development_text_field("redactedUserMessage", request.message),
+                }
+                with safe_observation(
+                    getattr(app.state, "langfuse_client", None),
+                    name=CHAT_TRACE_NAME,
+                    as_type="agent",
+                    input=safe_input,
+                    metadata={
+                        "serviceName": os.environ.get("OTEL_SERVICE_NAME", DEFAULT_SERVICE_NAME),
+                        "chatModel": OLLAMA_CHAT_MODEL,
+                    },
+                ) as root_observation:
+                    with safe_session_context(str(thread_id)):
+                        safe_update_observation(root_observation, output={
+                            "answerProduced": True,
+                            "selectedOrderContextUsed": bool(selected),
+                            "selectedOrderSource": source,
+                            "workflowOutcome": "awaiting_valid_order_selection",
+                            "graphExecuted": False,
+                            "modelCallCount": 0,
+                            "toolRequestCount": 0,
+                            "toolRequests": [],
+                            "toolExecutionCount": 0,
+                            "toolExecutions": [],
+                            "citationCount": 0,
+                            "needsHumanSupport": False,
+                            **development_text_field("redactedAssistantAnswer", answer),
+                        })
                 return ChatResponse(threadId=thread_id, answer=answer,
                                     selectedOrderNumber=selected, selectedOrderSource=source,
                                     pendingOrderSelection=pending, citations=[], needsHumanSupport=False)
@@ -104,12 +175,19 @@ def create_app(graph=None, checkpoint_path=AGENT_CHECKPOINT_PATH) -> FastAPI:
                 "messageProvided": bool(request.message.strip()),
                 "messageLength": len(request.message),
                 "selectedOrderContextProvided": selected is not None,
+                "selectedOrderSource": source,
+                "pendingClarification": bool(pending),
+                **development_text_field("redactedUserMessage", request.message),
             }
             with safe_observation(
                 langfuse_client,
-                name="process-customer-support-chat",
+                name=CHAT_TRACE_NAME,
                 as_type="agent",
                 input=safe_input,
+                metadata={
+                    "serviceName": os.environ.get("OTEL_SERVICE_NAME", DEFAULT_SERVICE_NAME),
+                    "chatModel": OLLAMA_CHAT_MODEL,
+                },
             ) as root_observation:
                 with safe_session_context(str(thread_id)):
                     result = app.state.graph.invoke(
@@ -120,13 +198,33 @@ def create_app(graph=None, checkpoint_path=AGENT_CHECKPOINT_PATH) -> FastAPI:
                             **config,
                             "callbacks": callbacks,
                             "run_name": "langgraph-workflow",
+                            "metadata": {"ls_model_name": OLLAMA_CHAT_MODEL},
                         },
                     )
+                all_messages = result.get("messages", []) or []
+                turn_messages = all_messages[prior_message_count:]
+                tool_requests = summarize_tool_requests(turn_messages)
+                tool_executions = summarize_tool_executions(turn_messages)
+                has_tool_error = any(call["outcome"] == "error" for call in tool_executions)
+                needs_human_support = bool(result.get("needs_human_support", False))
+                final_message = all_messages[-1] if all_messages else None
+                assistant_answer = str(final_message.content) if isinstance(final_message, AIMessage) else None
                 safe_update_observation(root_observation, output={
-                    "answerProduced": bool(result.get("messages")),
-                    "selectedOrderResolved": bool(selected),
-                    "citationCount": len(parse_policy_citations(result.get("messages", []))),
-                    "needsHumanSupport": bool(result.get("needs_human_support", False)),
+                    "answerProduced": bool(all_messages and isinstance(all_messages[-1], AIMessage)),
+                    "selectedOrderContextUsed": bool(selected),
+                    "selectedOrderSource": source,
+                    "workflowOutcome": "human_support_required" if needs_human_support
+                    else "completed_with_tool_error" if has_tool_error
+                    else "completed",
+                    "graphExecuted": True,
+                    "modelCallCount": sum(isinstance(message, AIMessage) for message in turn_messages),
+                    "toolRequestCount": len(tool_requests),
+                    "toolRequests": tool_requests,
+                    "toolExecutionCount": len(tool_executions),
+                    "toolExecutions": tool_executions,
+                    "citationCount": len(parse_policy_citations(turn_messages)),
+                    "needsHumanSupport": needs_human_support,
+                    **development_text_field("redactedAssistantAnswer", assistant_answer),
                 })
         except Exception:
             logger.exception("Agent graph execution failed for thread %s", thread_id)

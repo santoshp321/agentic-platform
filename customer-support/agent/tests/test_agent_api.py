@@ -1,14 +1,21 @@
 from __future__ import annotations
 
+from contextlib import contextmanager, nullcontext
 from types import SimpleNamespace
 import sqlite3
 
-from langchain_core.messages import AIMessage, HumanMessage
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langgraph.checkpoint.sqlite import SqliteSaver
 from pydantic import ValidationError
 
-from customer_support_agent.api import ChatRequest, create_app
+from customer_support_agent.api import (
+    ChatRequest,
+    create_app,
+    summarize_tool_executions,
+    summarize_tool_requests,
+)
 from customer_support_agent.graph import create_graph
+from customer_support_agent import api as agent_api
 
 
 def post(app, payload):
@@ -62,6 +69,93 @@ def test_configured_trace_handler_is_passed_to_graph(tmp_path):
     assert response.status_code == 200
     assert graph.invocations[0][1]["callbacks"] == [handler]
     assert graph.invocations[0][1]["run_name"] == "langgraph-workflow"
+    assert graph.invocations[0][1]["metadata"]["ls_model_name"] == "deepseek-r1:8b"
+
+
+def test_trace_tool_request_summary_keeps_names_and_discards_arguments():
+    result = summarize_tool_requests([
+        AIMessage(content="", tool_calls=[
+            {"name": "get_order", "args": {"orderNumber": "ORD-SECRET"}, "id": "call-1"},
+            {"name": "invented_tool", "args": {"private": "value"}, "id": "call-2"},
+        ]),
+    ])
+
+    assert result == ["get_order", "unregistered_tool"]
+
+
+def test_trace_tool_execution_summary_keeps_names_and_normalized_outcomes():
+    result = summarize_tool_executions([
+        ToolMessage(content='{"orderNumber":"ORD-SECRET"}', tool_call_id="call-1",
+                    name="get_order", status="success"),
+        ToolMessage(content="private exception and response payload", tool_call_id="call-2",
+                    name="retrieve_return_policy", status="error"),
+    ])
+
+    assert result == [
+        {"name": "get_order", "outcome": "success"},
+        {"name": "retrieve_return_policy", "outcome": "error"},
+    ]
+
+
+def _capture_chat_trace(monkeypatch, environment, message, answer):
+    monkeypatch.setenv("LANGFUSE_ENVIRONMENT", environment)
+    captured = {"observations": [], "updates": []}
+
+    class AnswerGraph(FakeGraph):
+        def invoke(self, state, config):
+            self.invocations.append((state, config))
+            return {**state, "messages": [*state["messages"], AIMessage(content=answer)]}
+
+    @contextmanager
+    def safe_observation(client, *, name, as_type, input=None, metadata=None):
+        class Observation:
+            pass
+
+        observation = Observation()
+        captured["observations"].append({"name": name, "type": as_type, "input": input, "metadata": metadata})
+        yield observation
+
+    monkeypatch.setattr(agent_api, "safe_observation", safe_observation)
+    monkeypatch.setattr(agent_api, "safe_session_context", lambda session_id: nullcontext())
+    monkeypatch.setattr(
+        agent_api,
+        "safe_update_observation",
+        lambda observation, **updates: captured["updates"].append(updates),
+    )
+
+    response = post(create_app(graph=AnswerGraph()), {"message": message})
+    assert response.status_code == 200
+    return captured
+
+
+def test_chat_trace_includes_redacted_user_and_assistant_text_in_development(monkeypatch):
+    captured = _capture_chat_trace(
+        monkeypatch,
+        "development",
+        "Name: Alice Smith, contact alice@example.com, order ORD-SECRET",
+        "I found order ORD-SECRET for alice@example.com.",
+    )
+
+    root = captured["observations"][0]
+    output = captured["updates"][0]["output"]
+    assert root["input"]["redactedUserMessage"] == (
+        "name: [REDACTED_NAME], contact [REDACTED_EMAIL], order [REDACTED_ORDER_ID]"
+    )
+    assert output["redactedAssistantAnswer"] == (
+        "I found order [REDACTED_ORDER_ID] for [REDACTED_EMAIL]."
+    )
+
+
+def test_chat_trace_omits_user_and_assistant_text_in_production(monkeypatch):
+    captured = _capture_chat_trace(
+        monkeypatch,
+        "production",
+        "Question with ORD-SECRET",
+        "Answer about ORD-SECRET",
+    )
+
+    assert "redactedUserMessage" not in captured["observations"][0]["input"]
+    assert "redactedAssistantAnswer" not in captured["updates"][0]["output"]
 
 
 def test_explicit_null_clears_order_context_but_omission_preserves_it(tmp_path):
