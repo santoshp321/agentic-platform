@@ -11,7 +11,7 @@ The project favors understandable, incremental learning over production-scale in
 | Phase | Objective | High-level deliverables | Dependencies | Status |
 |---|---|---|---|---|
 | 1. Customer Support | Establish a minimal application with order, shipment, return, and refund workflows | Approved architecture and policy; local backend/database; business rules and APIs; minimal frontend; verified workflows | Project foundation | Complete; iterations 1.1–1.6 complete |
-| 2. AI Customer Support Agent | Add an AI agent that can assist with support workflows and use the return policy as a knowledge source | Agent service, RAG, tracing, and evaluation learning deliverables | Phase 1 stable workflows; policy document | In progress; 2.1 and 2.3 complete; 2.2 selection verification pending; 2.4 and approved 2.4.1 tracing in progress |
+| 2. AI Customer Support Agent | Add an AI agent that can assist with support workflows and use the return policy as a knowledge source | Agent service, RAG, tracing, and evaluation learning deliverables | Phase 1 stable workflows; policy document | In progress; 2.1, 2.3, and 2.4 implementation complete; 2.2 selected-order verification pending; 2.4.1 tracing complete; 2.5 behavior/grounding scope review next |
 | 3. AI-assisted SRE | Explore monitoring and agent-assisted investigation for the applications | SRE learning application and incident investigation workflows | Applications and observable workflows from earlier phases | Not started |
 
 Future phase details will be refined when their prerequisites and learning goals are clearer.
@@ -19,8 +19,8 @@ Future phase details will be refined when their prerequisites and learning goals
 ## Current position
 
 Current phase: **Phase 2 — AI Customer Support Agent**  
-Current iteration: **2.4 — Read-only LangGraph agent and conversation UI**
-Status: **Phase 1 complete; Phase 2.1 and 2.3 complete; 2.2 selection verification pending; 2.4 implementation and approved 2.4.1 agent tracing in progress.**
+Current iteration: **2.5 — Grounding, guardrails, and failure handling (scope review)**
+Status: **Phase 1 complete; Phase 2.1, 2.3, and 2.4 implementation complete; 2.2 selected-order verification pending; 2.4.1 agent tracing complete; 2.5 scope prepared for approval. 2.4 behavior acceptance gaps are explicitly covered by 2.5.**
 
 Iteration completion is based on its documented acceptance criteria and review, not merely on producing files or code. Update this plan when an iteration is reviewed and accepted.
 

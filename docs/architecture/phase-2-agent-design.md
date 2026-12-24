@@ -1,6 +1,6 @@
 # Phase 2 — Customer Support AI Agent Design (Proposed)
 
-**Status:** Approved design. Iterations 2.1 and 2.3 are complete; 2.2 selected-order interaction verification remains pending; iterations 2.4 and 2.4.1 are in progress.
+**Status:** Approved design. Iterations 2.1, 2.3, and 2.4 implementation are complete; 2.2 selected-order interaction verification remains pending; 2.4.1 tracing is complete. Behavior/evidence gaps observed in 2.4 are assigned to the 2.5 scope review.
 
 This design uses the Phase 1 repository, APIs, domain model, lifecycle rules, and policy as the source of truth. Phase 2 adds an advisory agent; it does not change Phase 1 business rules or grant the agent authority to perform business writes.
 
@@ -293,9 +293,9 @@ Evaluation asks whether the agent did the right thing; observability shows what 
 | 2.1 Design and contracts | Record approved architecture, single-customer assumption, API/tool schemas, state, guardrails, RAG, evaluation, and decisions | Design and iteration plan documented; no implementation |
 | 2.2 Recent-orders API and UI context | Add recent endpoint and order selection in UI; define shared selected-order contract | Endpoint sorts/limits server-side; UI-selected and natural-language-identified orders map to one graph state field; explicit UI selection takes precedence |
 | 2.3 RAG foundation | DOCX extraction, section/table chunking, Ollama embeddings, Chroma, ingestion command, source hash/version, question-based retrieval evaluation | Re-index idempotent; evidence includes source version; actual policy questions retrieve expected relevant sections; policy-only queries work without business API calls |
-| 2.4 Read-only LangGraph agent | FastAPI, Ollama, typed tools, graph/state/SQLite checkpointer, basic chat UI | Order lookup, recent-order conversation, policy Q&A, and eligibility multi-step flow; persist messages, selected order, pending clarification, and workflow checkpoint; verify model tool choice, argument correctness, and multi-step workflows; no write-capable tool registered |
+| 2.4 Read-only LangGraph agent | FastAPI, Ollama, typed tools, graph/state/SQLite checkpointer, basic chat UI | Integrated implementation complete; no write-capable tool registered. Live evidence and response correctness gaps, including reliable tool use, are assigned to 2.5; selected-order interaction verification remains pending under 2.2 |
 | 2.4.1 Agent execution tracing | One safe-summary root agent trace per turn, grouped by conversation session; stable service/environment/release identity; linked workflow, generation, tool, and retriever observations; safe tool names/outcomes, configured model, token usage where available, timing/outcome/errors; bounded background export | Execution is inspectable; no unnecessary order/customer data or complete tool responses; telemetry timeout/SDK errors neither delay nor fail chat; application logs remain the local diagnostic path; no infrastructure monitoring |
-| 2.5 Grounding and failure behavior | Output checks, policy/API conflict behavior, escalation recommendations, bounded retries | API eligibility never overridden; missing/gap/error/write requests handled safely and consistently |
+| 2.5 Grounding and failure behavior | Required-evidence gate, factual and policy grounding, product-name/order resolution, focused natural-language/plain-text replies, disclosure boundaries, conflict/error behavior, escalation, bounded retries | Claims are supported by successful sources; API eligibility is authoritative; responses stay relevant and do not reveal or invent internal details; missing/gap/error/write requests are handled safely and truthfully |
 | 2.6 Evaluation | Expected-outcome datasets, deterministic scoring, Langfuse evaluation results/experiments | Local evaluators determine correctness independently of Langfuse; scores are reviewable and subjective judge scores remain separate |
 
 ## 14. Proposed ADRs
