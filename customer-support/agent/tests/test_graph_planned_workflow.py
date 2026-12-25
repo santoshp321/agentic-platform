@@ -125,7 +125,35 @@ def test_planner_runs_on_greeting_variations_without_business_tools_or_rag():
     assert model.planner_calls == 3
     assert model.structured_schema.__name__ == "PlannerSchema"
     assert model.structured_method == "json_schema"
+    assert model.structured_include_raw is True
     assert model.response_calls == 0
+
+
+def test_planner_diagnostics_capture_only_safe_ollama_timing_and_token_stats():
+    query = "Hello!"
+    model = stub_model({query: structured("greeting")}, planner_metadata={
+        "total_duration": 4_000_000_000,
+        "load_duration": 1_000_000_000,
+        "prompt_eval_count": 120,
+        "prompt_eval_duration": 500_000_000,
+        "eval_count": 80,
+        "eval_duration": 2_000_000_000,
+        "done_reason": "stop",
+        "message": {"content": "sensitive model output must not be copied"},
+    })
+    graph = create_graph(model=model, tools=[])
+    result = _invoke(graph, query)
+    diagnostics = result["planner_diagnostics"]
+
+    assert diagnostics["ollama_total_duration_ms"] == 4000.0
+    assert diagnostics["ollama_load_duration_ms"] == 1000.0
+    assert diagnostics["ollama_prompt_eval_duration_ms"] == 500.0
+    assert diagnostics["ollama_eval_duration_ms"] == 2000.0
+    assert diagnostics["prompt_tokens"] == 120
+    assert diagnostics["generated_tokens"] == 80
+    assert diagnostics["generation_tokens_per_second"] == 40.0
+    assert diagnostics["done_reason"] == "stop"
+    assert "message" not in diagnostics and "sensitive model output" not in str(diagnostics)
 
 
 def test_greeting_with_business_intents_keeps_both_and_calls_only_required_sources():

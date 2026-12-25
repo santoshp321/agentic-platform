@@ -37,13 +37,16 @@ class StubModel:
     """Test double whose plan is a fixture, never a natural-language classifier."""
 
     def __init__(self, plans: Mapping[str, PlannerSchema | dict], *, response: str = "Policy response.",
-                 planner_error: Exception | None = None, response_error: Exception | None = None):
+                 planner_error: Exception | None = None, response_error: Exception | None = None,
+                 planner_metadata: dict | None = None):
         self.plans = dict(plans)
         self.response = response
         self.planner_error = planner_error
         self.response_error = response_error
+        self.planner_metadata = planner_metadata or {}
         self.planner_calls = 0
         self.response_calls = 0
+        self.structured_include_raw = False
         self.response_inputs = []
         self.structured_schema = None
         self.structured_method = None
@@ -68,6 +71,12 @@ class StubModel:
         plan = self.plans.get(str(message.content))
         if plan is None:
             raise AssertionError(f"No structured planner fixture for: {message.content}")
+        if self.structured_include_raw:
+            return {
+                "raw": AIMessage(content="", response_metadata=self.planner_metadata),
+                "parsed": plan,
+                "parsing_error": None,
+            }
         return plan
 
 
@@ -81,13 +90,16 @@ class StubStructuredRunnable:
 
 def stub_model(plans: Mapping[str, PlannerSchema | dict], **kwargs) -> StubModel:
     model = StubModel(plans, **kwargs)
-    model.with_structured_output = lambda schema, method: _bind_structured(model, schema, method)
+    model.with_structured_output = lambda schema, method, include_raw=False: _bind_structured(
+        model, schema, method, include_raw
+    )
     return model
 
 
-def _bind_structured(model: StubModel, schema, method):
+def _bind_structured(model: StubModel, schema, method, include_raw=False):
     model.structured_schema = schema
     model.structured_method = method
+    model.structured_include_raw = include_raw
     return StubStructuredRunnable(model)
 
 

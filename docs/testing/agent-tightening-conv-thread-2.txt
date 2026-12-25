@@ -1,0 +1,135 @@
+I think this is too tightened? and still inaccurate?
+
+Conversation -
+"""
+You: Hello! How are you this fine morning?
+
+I couldn't retrieve the information right now. Please try again or contact human customer support.
+
+Please contact human customer support for help with this case.
+
+You: Okay. Can you give me details about my 3rd latest order? and I want to return it. Is it eligible? and what else do I need to do?
+Also, tell me a bit about yourself? where are you from?
+
+Return eligibility for Order ORD-D529F8D5: not eligible. Order has not been delivered.
+
+You: How did you arrive at ORD-D529F8D5?
+
+I couldn't retrieve the information right now. Please try again or contact human customer support.
+
+Please contact human customer support for help with this case.
+"""
+
+But UI will show this order list -
+RECENT ORDERS
+
+Your latest orders
+Refresh
+ORD-D529F8D5
+Daily Moisturizer · PERSONAL_CARE
+12/22/2026, 8:38:35 PM · ORDERED
+Select order
+ORD-7C279D37
+Gentle Cleanser · PERSONAL_CARE
+12/21/2026, 9:55:30 PM · DELIVERED
+Select order
+ORD-A436C97B
+Cotton T-Shirt · APPAREL
+12/21/2026, 9:53:09 PM · DELIVERED
+Select order
+
+
+Another issue - why did this not quote the policy doc?
+**You: can you quote me the policy? i want to understand why it's eligible.**
+
+I couldn't safely interpret that request. Please rephrase it and try again, or contact customer support if the issue continues.
+
+**Please contact human customer support for help with this case.**
+
+
+trace - ```
+[
+  {
+    "id": "21f55c1dbce9de9f",
+    "traceId": "6ed39462e0bb65d0f3e5e8b895a72ec5",
+    "type": "AGENT",
+    "name": "process-customer-support-chat (21f55c1d)",
+    "startTime": "2026-12-25T07:29:58.843Z",
+    "endTime": "2026-12-25T07:30:29.847Z",
+    "depth": 0,
+    "input": "{\"messageProvided\": true, \"messageLength\": 68, \"selectedOrderContextProvided\": true, \"selectedOrderSource\": \"NATURAL_LANGUAGE\", \"pendingClarification\": false, \"redactedUserMessage\": \"can you quote me the policy? i want to understand why it's eligible.\"}",
+    "output": "{\"answerProduced\": true, \"selectedOrderContextUsed\": true, \"selectedOrderSource\": \"NATURAL_LANGUAGE\", \"workflowOutcome\": \"planner_output_rejected\", \"graphExecuted\": true, \"modelCallCount\": 1, \"toolRequestCount\": 0, \"toolRequests\": [], \"toolExecutionCount\": 0, \"toolExecutions\": [], \"failureCategories\": [\"planner_invalid_output\"], \"citationCount\": 0, \"needsHumanSupport\": true, \"redactedAssistantAnswer\": \"I couldn't safely interpret that request. Please rephrase it and try again, or contact customer support if the issue continues.\"}",
+    "metadata": "{\"serviceName\":\"customer-support-agent\",\"chatModel\":\"deepseek-r1:8b\",\"resourceAttributes\":{\"telemetry.sdk.language\":\"python\",\"telemetry.sdk.name\":\"opentelemetry\",\"telemetry.sdk.version\":\"1.46.2\",\"service.instance.id\":\"8a772e4b-c309-42a7-8f22-5b1b8d064b84\",\"service.name\":\"customer-support-agent\",\"langfuse.environment\":\"development\",\"langfuse.release\":\"0.1.0\"},\"scope\":{\"name\":\"langfuse-sdk\",\"version\":\"5.3.0\",\"attributes\":{\"public_key\":\"pk-lf-45a046a8-472c-456e-9ca3-cc703a4fa74d\"}}}"
+  },
+  {
+    "id": "b97575178950cedd",
+    "traceId": "6ed39462e0bb65d0f3e5e8b895a72ec5",
+    "type": "CHAIN",
+    "name": "langgraph-workflow (b9757517)",
+    "startTime": "2026-12-25T07:29:58.843Z",
+    "endTime": "2026-12-25T07:30:29.847Z",
+    "depth": 1,
+    "metadata": "{\"resourceAttributes\":{\"telemetry.sdk.language\":\"python\",\"telemetry.sdk.name\":\"opentelemetry\",\"telemetry.sdk.version\":\"1.46.2\",\"service.instance.id\":\"8a772e4b-c309-42a7-8f22-5b1b8d064b84\",\"service.name\":\"customer-support-agent\",\"langfuse.environment\":\"development\",\"langfuse.release\":\"0.1.0\"},\"scope\":{\"name\":\"langfuse-sdk\",\"version\":\"5.3.0\",\"attributes\":{\"public_key\":\"pk-lf-45a046a8-472c-456e-9ca3-cc703a4fa74d\"}}}"
+  },
+  {
+    "id": "fe571f01a90bceba",
+    "traceId": "6ed39462e0bb65d0f3e5e8b895a72ec5",
+    "type": "CHAIN",
+    "name": "plan_request (fe571f01)",
+    "startTime": "2026-12-25T07:29:58.847Z",
+    "endTime": "2026-12-25T07:30:29.821Z",
+    "depth": 2,
+    "metadata": "{\"resourceAttributes\":{\"telemetry.sdk.language\":\"python\",\"telemetry.sdk.name\":\"opentelemetry\",\"telemetry.sdk.version\":\"1.46.2\",\"service.instance.id\":\"8a772e4b-c309-42a7-8f22-5b1b8d064b84\",\"service.name\":\"customer-support-agent\",\"langfuse.environment\":\"development\",\"langfuse.release\":\"0.1.0\"},\"scope\":{\"name\":\"langfuse-sdk\",\"version\":\"5.3.0\",\"attributes\":{\"public_key\":\"pk-lf-45a046a8-472c-456e-9ca3-cc703a4fa74d\"}}}"
+  },
+  {
+    "id": "9d1a89b148c295bb",
+    "traceId": "6ed39462e0bb65d0f3e5e8b895a72ec5",
+    "type": "CHAIN",
+    "name": "RunnableSequence (9d1a89b1)",
+    "startTime": "2026-12-25T07:29:58.848Z",
+    "endTime": "2026-12-25T07:30:29.821Z",
+    "depth": 3,
+    "metadata": "{\"resourceAttributes\":{\"telemetry.sdk.language\":\"python\",\"telemetry.sdk.name\":\"opentelemetry\",\"telemetry.sdk.version\":\"1.46.2\",\"service.instance.id\":\"8a772e4b-c309-42a7-8f22-5b1b8d064b84\",\"service.name\":\"customer-support-agent\",\"langfuse.environment\":\"development\",\"langfuse.release\":\"0.1.0\"},\"scope\":{\"name\":\"langfuse-sdk\",\"version\":\"5.3.0\",\"attributes\":{\"public_key\":\"pk-lf-45a046a8-472c-456e-9ca3-cc703a4fa74d\"}}}"
+  },
+  {
+    "id": "8e0cd89953e923cd",
+    "traceId": "6ed39462e0bb65d0f3e5e8b895a72ec5",
+    "type": "GENERATION",
+    "name": "ChatOllama (8e0cd899)",
+    "startTime": "2026-12-25T07:29:58.855Z",
+    "endTime": "2026-12-25T07:30:29.820Z",
+    "depth": 4,
+    "metadata": "{\"resourceAttributes\":{\"telemetry.sdk.language\":\"python\",\"telemetry.sdk.name\":\"opentelemetry\",\"telemetry.sdk.version\":\"1.46.2\",\"service.instance.id\":\"8a772e4b-c309-42a7-8f22-5b1b8d064b84\",\"service.name\":\"customer-support-agent\",\"langfuse.environment\":\"development\",\"langfuse.release\":\"0.1.0\"},\"scope\":{\"name\":\"langfuse-sdk\",\"version\":\"5.3.0\",\"attributes\":{\"public_key\":\"pk-lf-45a046a8-472c-456e-9ca3-cc703a4fa74d\"}}}"
+  },
+  {
+    "id": "18e6a1c6e0c90836",
+    "traceId": "6ed39462e0bb65d0f3e5e8b895a72ec5",
+    "type": "CHAIN",
+    "name": "PydanticOutputParser (18e6a1c6)",
+    "startTime": "2026-12-25T07:30:29.820Z",
+    "endTime": "2026-12-25T07:30:29.821Z",
+    "depth": 4,
+    "metadata": "{\"resourceAttributes\":{\"telemetry.sdk.language\":\"python\",\"telemetry.sdk.name\":\"opentelemetry\",\"telemetry.sdk.version\":\"1.46.2\",\"service.instance.id\":\"8a772e4b-c309-42a7-8f22-5b1b8d064b84\",\"service.name\":\"customer-support-agent\",\"langfuse.environment\":\"development\",\"langfuse.release\":\"0.1.0\"},\"scope\":{\"name\":\"langfuse-sdk\",\"version\":\"5.3.0\",\"attributes\":{\"public_key\":\"pk-lf-45a046a8-472c-456e-9ca3-cc703a4fa74d\"}}}"
+  },
+  {
+    "id": "58437a9bcd4eb6b0",
+    "traceId": "6ed39462e0bb65d0f3e5e8b895a72ec5",
+    "type": "CHAIN",
+    "name": "route_planned_request (58437a9b)",
+    "startTime": "2026-12-25T07:30:29.821Z",
+    "endTime": "2026-12-25T07:30:29.821Z",
+    "depth": 3,
+    "metadata": "{\"resourceAttributes\":{\"telemetry.sdk.language\":\"python\",\"telemetry.sdk.name\":\"opentelemetry\",\"telemetry.sdk.version\":\"1.46.2\",\"service.instance.id\":\"8a772e4b-c309-42a7-8f22-5b1b8d064b84\",\"service.name\":\"customer-support-agent\",\"langfuse.environment\":\"development\",\"langfuse.release\":\"0.1.0\"},\"scope\":{\"name\":\"langfuse-sdk\",\"version\":\"5.3.0\",\"attributes\":{\"public_key\":\"pk-lf-45a046a8-472c-456e-9ca3-cc703a4fa74d\"}}}"
+  },
+  {
+    "id": "bfab32dc7e0d0ee1",
+    "traceId": "6ed39462e0bb65d0f3e5e8b895a72ec5",
+    "type": "CHAIN",
+    "name": "assemble_response (bfab32dc)",
+    "startTime": "2026-12-25T07:30:29.822Z",
+    "endTime": "2026-12-25T07:30:29.822Z",
+    "depth": 2,
+    "metadata": "{\"resourceAttributes\":{\"telemetry.sdk.language\":\"python\",\"telemetry.sdk.name\":\"opentelemetry\",\"telemetry.sdk.version\":\"1.46.2\",\"service.instance.id\":\"8a772e4b-c309-42a7-8f22-5b1b8d064b84\",\"service.name\":\"customer-support-agent\",\"langfuse.environment\":\"development\",\"langfuse.release\":\"0.1.0\"},\"scope\":{\"name\":\"langfuse-sdk\",\"version\":\"5.3.0\",\"attributes\":{\"public_key\":\"pk-lf-45a046a8-472c-456e-9ca3-cc703a4fa74d\"}}}"
+  }
+]
+```

@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
+import time
+from datetime import datetime, timezone
 from typing import Annotated, Any, Literal, NotRequired, TypedDict
 from uuid import uuid4
 
@@ -30,6 +33,8 @@ from customer_support_agent.responses import compose_planned_response, guard_gen
 EvidenceSource = Literal["get_order", "get_recent_orders", "check_return_eligibility", "retrieve_return_policy"]
 EvidenceOutcome = Literal["success", "error"]
 
+logger = logging.getLogger(__name__)
+
 
 class TurnEvidence(TypedDict):
     """One source result produced during the current customer turn."""
@@ -56,6 +61,7 @@ class AgentState(TypedDict, total=False):
     task_failures: dict[str, str]
     policy_draft: str
     conversation_draft: str
+    planner_diagnostics: dict[str, Any]
 
 
 def create_graph(checkpointer: BaseCheckpointSaver | None = None, model=None, tools=None):
@@ -65,7 +71,7 @@ def create_graph(checkpointer: BaseCheckpointSaver | None = None, model=None, to
         base_url=OLLAMA_BASE_URL,
         temperature=0,
     )
-    planner = model.with_structured_output(PlannerSchema, method="json_schema")
+    planner = model.with_structured_output(PlannerSchema, method="json_schema", include_raw=True)
     tool_node = ToolNode(tools, handle_tool_errors=True)
 
     def call_model(state: AgentState):
@@ -189,16 +195,42 @@ def create_graph(checkpointer: BaseCheckpointSaver | None = None, model=None, to
             "business intents and entity reference so Python can retrieve fresh current-turn evidence. Do not return an empty intent list.\n"
             f"Workflow context for reference resolution only: {json.dumps(context, ensure_ascii=False)}"
         ))
+        planner_wall_start_ns = time.time_ns()
+        planner_monotonic_start = time.perf_counter()
         try:
             output = planner.invoke([prompt, HumanMessage(content=user_message)])
-        except (httpx.TransportError, ConnectionError, TimeoutError):
-            return _planner_failure_update(state, "model_connection")
-        except ResponseError:
-            return _planner_failure_update(state, "model_failure")
-        except (ValidationError, OutputParserException):
-            return _planner_failure_update(state, "planner_invalid_output")
-        except Exception:
-            return _planner_failure_update(state, "model_failure")
+        except (httpx.TransportError, ConnectionError, TimeoutError) as error:
+            return _planner_exception_update(
+                state, "model_connection", "model_invoke", planner_wall_start_ns, planner_monotonic_start, error
+            )
+        except ResponseError as error:
+            return _planner_exception_update(
+                state, "model_failure", "model_invoke", planner_wall_start_ns, planner_monotonic_start, error
+            )
+        except (ValidationError, OutputParserException) as error:
+            return _planner_exception_update(
+                state, "planner_invalid_output", "model_invoke", planner_wall_start_ns,
+                planner_monotonic_start, error,
+            )
+        except Exception as error:
+            return _planner_exception_update(
+                state, "model_failure", "model_invoke", planner_wall_start_ns, planner_monotonic_start, error
+            )
+
+        planner_timing = _planner_timing_diagnostics(planner_wall_start_ns, planner_monotonic_start)
+        planner_elapsed_ms = planner_timing["planner_monotonic_ms"]
+        planner_diagnostics = _planner_diagnostics(output, planner_elapsed_ms)
+        planner_diagnostics.update(planner_timing)
+        if isinstance(output, dict) and "raw" in output and "parsed" in output:
+            if output.get("parsing_error") is not None or output.get("parsed") is None:
+                planner_diagnostics["structured_parse_error"] = True
+                planner_diagnostics["planner_failure_stage"] = "structured_output_parse"
+                planner_diagnostics.update(_planner_raw_shape_diagnostics(output))
+                planner_diagnostics.update(_planner_parse_error_diagnostics(output.get("parsing_error")))
+                _log_planner_diagnostics("planner_structured_output_rejected", planner_diagnostics, logging.WARNING)
+                return _planner_failure_update(state, "planner_invalid_output", planner_elapsed_ms,
+                                               planner_diagnostics)
+            output = output["parsed"]
 
         try:
             plan = plan_request(
@@ -207,10 +239,19 @@ def create_graph(checkpointer: BaseCheckpointSaver | None = None, model=None, to
                 state.get("selected_order_source"),
                 state.get("selection_provenance"),
             )
-        except (ValidationError, ValueError, TypeError):
-            return _planner_failure_update(state, "planner_invalid_output")
-        except Exception:
-            return _planner_failure_update(state, "internal_workflow")
+        except (ValidationError, ValueError, TypeError) as error:
+            planner_diagnostics["planner_failure_stage"] = "plan_validation"
+            planner_diagnostics["planner_error_type"] = type(error).__name__
+            _log_planner_diagnostics("planner_plan_validation_failed", planner_diagnostics, logging.WARNING)
+            return _planner_failure_update(state, "planner_invalid_output", planner_elapsed_ms,
+                                           planner_diagnostics)
+        except Exception as error:
+            planner_diagnostics["planner_failure_stage"] = "plan_normalization"
+            planner_diagnostics["planner_error_type"] = type(error).__name__
+            _log_planner_diagnostics("planner_normalization_failed", planner_diagnostics, logging.ERROR)
+            return _planner_failure_update(state, "internal_workflow", planner_elapsed_ms,
+                                           planner_diagnostics)
+        _log_planner_diagnostics("planner_inference_completed", planner_diagnostics, logging.INFO)
         plan["freeform_conversation"] = "conversation" in plan.get("requested_tasks", [])
         if "order_context_followup" in plan.get("requested_tasks", []) and state.get("selected_order_number"):
             plan["followup_order_number"] = state["selected_order_number"]
@@ -232,6 +273,7 @@ def create_graph(checkpointer: BaseCheckpointSaver | None = None, model=None, to
         calls = build_planned_tool_calls(plan, user_message)
         updates: dict[str, Any] = {
             "request_plan": plan,
+            "planner_diagnostics": planner_diagnostics,
             "turn_model_call_count": state.get("turn_model_call_count", 0) + 1,
         }
         if plan.get("selection_provenance") and not state.get("selection_provenance"):
@@ -356,12 +398,217 @@ def create_graph(checkpointer: BaseCheckpointSaver | None = None, model=None, to
     return builder.compile(checkpointer=checkpointer)
 
 
-def _planner_failure_update(state: AgentState, failure: str) -> dict:
+def _planner_failure_update(
+    state: AgentState, failure: str, duration_ms: float = 0, diagnostics: dict[str, Any] | None = None
+) -> dict:
+    safe_diagnostics = dict(diagnostics or {})
+    safe_diagnostics.setdefault("planner_client_ms", round(duration_ms, 1))
     return {
         "request_plan": {"requested_tasks": [], "required_sources": []},
+        "planner_diagnostics": safe_diagnostics,
         "task_failures": {**state.get("task_failures", {}), "planner": failure},
         "turn_model_call_count": state.get("turn_model_call_count", 0) + 1,
     }
+
+
+def _planner_exception_update(
+    state: AgentState,
+    failure: str,
+    failure_stage: str,
+    wall_start_ns: int,
+    monotonic_start: float,
+    error: Exception,
+) -> dict:
+    diagnostics = _planner_timing_diagnostics(wall_start_ns, monotonic_start)
+    diagnostics["planner_failure_stage"] = failure_stage
+    diagnostics["planner_error_type"] = type(error).__name__
+    status_code = getattr(error, "status_code", None)
+    if isinstance(status_code, int):
+        diagnostics["planner_error_status_code"] = status_code
+    _log_planner_diagnostics("planner_inference_failed", diagnostics, logging.WARNING)
+    return _planner_failure_update(
+        state, failure, diagnostics["planner_monotonic_ms"], diagnostics
+    )
+
+
+def _planner_timing_diagnostics(wall_start_ns: int, monotonic_start: float) -> dict[str, Any]:
+    wall_end_ns = time.time_ns()
+    monotonic_end = time.perf_counter()
+    return {
+        "planner_wall_start_utc": _utc_timestamp(wall_start_ns),
+        "planner_wall_end_utc": _utc_timestamp(wall_end_ns),
+        "planner_wall_ms": round((wall_end_ns - wall_start_ns) / 1_000_000, 1),
+        "planner_monotonic_ms": round((monotonic_end - monotonic_start) * 1000, 1),
+    }
+
+
+def _utc_timestamp(epoch_ns: int) -> str:
+    value = datetime.fromtimestamp(epoch_ns / 1_000_000_000, tz=timezone.utc)
+    return value.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def _planner_raw_shape_diagnostics(output: object) -> dict[str, Any]:
+    """Describe planner output shape without logging its text or reasoning content."""
+    raw = output.get("raw") if isinstance(output, dict) else None
+    content = getattr(raw, "content", None)
+    additional_kwargs = getattr(raw, "additional_kwargs", None)
+    additional_kwargs = additional_kwargs if isinstance(additional_kwargs, dict) else {}
+    reasoning_content = additional_kwargs.get("reasoning_content")
+    if isinstance(content, list):
+        text_parts = [part.get("text", "") for part in content if isinstance(part, dict)]
+        if text_parts and all(isinstance(part, str) for part in text_parts):
+            content = "\n".join(text_parts)
+    result: dict[str, Any] = {
+        "planner_raw_message_type": type(raw).__name__ if raw is not None else None,
+        "planner_raw_content_type": type(content).__name__ if content is not None else "NoneType",
+    }
+    if isinstance(content, str):
+        visible, think_chars, think_open_count, think_close_count = _remove_think_blocks(content)
+        stripped = visible.strip()
+        result.update({
+            "planner_raw_content_chars": len(content),
+            "planner_think_open_count": think_open_count,
+            "planner_think_close_count": think_close_count,
+            "planner_think_text_chars": think_chars,
+            "planner_visible_content_chars": len(visible),
+            "planner_visible_starts_with_object": stripped.startswith("{"),
+            "planner_visible_ends_with_object": stripped.endswith("}"),
+            "planner_visible_has_markdown_fence": "```" in visible,
+        })
+        if stripped.startswith("{"):
+            result.update(_planner_visible_json_diagnostics(stripped))
+    if isinstance(reasoning_content, str):
+        result["planner_reasoning_channel_chars"] = len(reasoning_content)
+    return result
+
+
+def _planner_visible_json_diagnostics(content: str) -> dict[str, Any]:
+    candidate = content
+    if candidate.startswith("```"):
+        first_newline = candidate.find("\n")
+        if first_newline >= 0:
+            candidate = candidate[first_newline + 1:]
+        if candidate.rstrip().endswith("```"):
+            candidate = candidate.rstrip()[:-3].rstrip()
+    try:
+        value = json.loads(candidate)
+    except json.JSONDecodeError as error:
+        return {
+            "planner_visible_json_syntax_valid": False,
+            "planner_visible_json_error": error.msg[:120],
+            "planner_visible_json_error_position": error.pos,
+        }
+    result: dict[str, Any] = {"planner_visible_json_syntax_valid": True}
+    try:
+        PlannerSchema.model_validate(value)
+        result["planner_visible_schema_valid"] = True
+    except ValidationError as error:
+        result.update({
+            "planner_visible_schema_valid": False,
+            **_planner_schema_error_summary(error),
+        })
+    return result
+
+
+def _remove_think_blocks(content: str) -> tuple[str, int, int, int]:
+    pieces: list[str] = []
+    cursor = 0
+    think_chars = 0
+    open_count = 0
+    close_count = 0
+    while True:
+        start = content.find("<think>", cursor)
+        if start < 0:
+            pieces.append(content[cursor:])
+            break
+        pieces.append(content[cursor:start])
+        open_count += 1
+        body_start = start + len("<think>")
+        end = content.find("</think>", body_start)
+        if end < 0:
+            think_chars += len(content) - body_start
+            break
+        think_chars += end - body_start
+        close_count += 1
+        cursor = end + len("</think>")
+    return "".join(pieces), think_chars, open_count, close_count
+
+
+def _planner_parse_error_diagnostics(error: object) -> dict[str, Any]:
+    if error is None:
+        return {"planner_parse_error_type": "missing"}
+    result: dict[str, Any] = {"planner_parse_error_type": type(error).__name__}
+    cause = getattr(error, "__cause__", None)
+    if cause is not None:
+        result["planner_parse_cause_type"] = type(cause).__name__
+    json_error = cause if isinstance(cause, json.JSONDecodeError) else error
+    if isinstance(json_error, json.JSONDecodeError):
+        result["planner_parse_error_reason"] = json_error.msg[:120]
+        result["planner_parse_error_position"] = json_error.pos
+    validation_error = cause if isinstance(cause, ValidationError) else error
+    if isinstance(validation_error, ValidationError):
+        result.update(_planner_schema_error_summary(validation_error))
+    return result
+
+
+def _planner_schema_error_summary(error: ValidationError) -> dict[str, Any]:
+    issues = error.errors(include_input=False, include_url=False)
+    return {
+        "planner_schema_error_count": len(issues),
+        "planner_schema_error_types": [str(item.get("type", "unknown"))[:80] for item in issues[:8]],
+        "planner_schema_error_locations": [
+            _safe_schema_error_location(item.get("loc", ())) for item in issues[:8]
+        ],
+    }
+
+
+def _safe_schema_error_location(location: object) -> list[str | int]:
+    allowed_fields = {
+        "intents", "kind", "order_reference", "value", "ordinal_position", "restricted_topics",
+    }
+    if not isinstance(location, (list, tuple)):
+        return []
+    return [
+        part if isinstance(part, int) else str(part) if part in allowed_fields else "unrecognized_field"
+        for part in location
+    ]
+
+
+def _log_planner_diagnostics(event: str, diagnostics: dict[str, Any], level: int) -> None:
+    logger.log(level, "%s %s", event, json.dumps(diagnostics, sort_keys=True))
+
+
+def _planner_diagnostics(output: object, client_duration_ms: float) -> dict[str, Any]:
+    """Extract safe timing/token counters from ChatOllama without retaining prompts or completions."""
+    raw = output.get("raw") if isinstance(output, dict) else None
+    metadata = getattr(raw, "response_metadata", None)
+    metadata = metadata if isinstance(metadata, dict) else {}
+    usage = getattr(raw, "usage_metadata", None)
+    usage = usage if isinstance(usage, dict) else {}
+    result: dict[str, Any] = {"planner_client_ms": round(client_duration_ms, 1)}
+    duration_fields = {
+        "ollama_total_duration_ms": "total_duration",
+        "ollama_load_duration_ms": "load_duration",
+        "ollama_prompt_eval_duration_ms": "prompt_eval_duration",
+        "ollama_eval_duration_ms": "eval_duration",
+    }
+    for result_key, metadata_key in duration_fields.items():
+        value = metadata.get(metadata_key)
+        if isinstance(value, (int, float)) and not isinstance(value, bool) and value >= 0:
+            result[result_key] = round(value / 1_000_000, 1)
+    prompt_tokens = metadata.get("prompt_eval_count", usage.get("input_tokens"))
+    generated_tokens = metadata.get("eval_count", usage.get("output_tokens"))
+    if isinstance(prompt_tokens, int) and not isinstance(prompt_tokens, bool) and prompt_tokens >= 0:
+        result["prompt_tokens"] = prompt_tokens
+    if isinstance(generated_tokens, int) and not isinstance(generated_tokens, bool) and generated_tokens >= 0:
+        result["generated_tokens"] = generated_tokens
+    eval_duration = metadata.get("eval_duration")
+    if isinstance(generated_tokens, int) and isinstance(eval_duration, (int, float)) and eval_duration > 0:
+        result["generation_tokens_per_second"] = round(generated_tokens * 1_000_000_000 / eval_duration, 2)
+    done_reason = metadata.get("done_reason")
+    if isinstance(done_reason, str):
+        result["done_reason"] = done_reason[:40]
+    return result
 
 
 def _selection_provenance(plan: RequestPlan, order_number: str) -> SelectionProvenance:

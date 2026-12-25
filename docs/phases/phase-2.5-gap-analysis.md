@@ -4,7 +4,7 @@
 
 ## Review basis
 
-Reviewed the approved Phase 2 architecture and iteration plan, `agent-tightening-conv-thread.txt`, the FastAPI route, LangGraph state and graph, fixed Spring GET tools, policy retrieval/index, SQLite checkpoint integration, frontend chat rendering, Langfuse tracing, and existing Python tests. The user-provided Langfuse traces are the available live trace evidence: the model returned eligibility/policy claims while the root observation showed one model call, zero tool requests, zero tool executions, and zero citations.
+Reviewed the approved Phase 2 architecture and iteration plan, `../testing/agent-tightening-conv-thread.txt`, the FastAPI route, LangGraph state and graph, fixed Spring GET tools, policy retrieval/index, SQLite checkpoint integration, frontend chat rendering, Langfuse tracing, and existing Python tests. The user-provided Langfuse traces are the available live trace evidence: the model returned eligibility/policy claims while the root observation showed one model call, zero tool requests, zero tool executions, and zero citations.
 
 ## Gap map
 

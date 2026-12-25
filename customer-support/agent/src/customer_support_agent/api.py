@@ -228,6 +228,7 @@ def create_app(graph=None, checkpoint_path=AGENT_CHECKPOINT_PATH) -> FastAPI:
                     "workflowOutcome": workflow_outcome,
                     "graphExecuted": True,
                     "modelCallCount": int(result.get("turn_model_call_count", 0)),
+                    "plannerDiagnostics": result.get("planner_diagnostics", {}),
                     "toolRequestCount": len(tool_requests),
                     "toolRequests": tool_requests,
                     "toolExecutionCount": len(tool_executions),
