@@ -14,7 +14,7 @@ from customer_support_agent.api import (
     summarize_tool_executions,
     summarize_tool_requests,
 )
-from customer_support_agent.graph import create_graph
+from customer_support_agent.graph import collect_current_turn_evidence, create_graph
 from customer_support_agent import api as agent_api
 
 
@@ -241,3 +241,81 @@ def test_sqlite_checkpointer_resumes_messages_and_selected_context(tmp_path):
     assert [message.content for message in state["messages"] if isinstance(message, HumanMessage)] == ["Tell me about ORD-1"]
     assert state["selected_order_number"] == "ORD-1"
     assert state["selected_order_source"] == "UI"
+
+
+def test_each_chat_turn_resets_evidence_and_sets_message_boundary(tmp_path):
+    graph = FakeGraph()
+    graph.values = {
+        "messages": [HumanMessage(content="Earlier request"), ToolMessage(
+            content='{"orderNumber":"ORD-OLD"}', tool_call_id="old-call", name="get_order")],
+        "turn_evidence": [{"evidence_id": "old-call", "source": "get_order",
+                           "outcome": "success", "payload": {"orderNumber": "ORD-OLD"}}],
+    }
+
+    response = post(create_app(graph=graph, checkpoint_path=tmp_path / "unused.sqlite"),
+                    {"message": "What is my refund status?"})
+
+    assert response.status_code == 200
+    invoked_state = graph.invocations[0][0]
+    assert invoked_state["turn_start_index"] == 2
+    assert invoked_state["turn_evidence"] == []
+    assert invoked_state["request_plan"] is None
+
+
+def test_current_turn_evidence_excludes_previous_tool_results_and_records_current_result():
+    old_result = ToolMessage(content='{"orderNumber":"ORD-OLD"}', tool_call_id="old-call", name="get_order")
+    current_result = ToolMessage(content='{"status":"REFUND_SUCCESS"}', tool_call_id="new-call",
+                                 name="get_order", status="success")
+    state = {
+        "messages": [HumanMessage(content="Earlier"), old_result,
+                     HumanMessage(content="Now"), current_result],
+        "turn_start_index": 2,
+        "turn_evidence": [],
+    }
+
+    evidence = collect_current_turn_evidence(state)
+
+    assert evidence == [{"evidence_id": "new-call", "source": "get_order", "outcome": "success",
+                         "payload": {"status": "REFUND_SUCCESS"}}]
+
+
+def test_current_turn_evidence_preserves_normalized_source_error():
+    result = ToolMessage(content='{"sourceError":"stale_policy_index"}', tool_call_id="policy-call",
+                         name="retrieve_return_policy")
+    evidence = collect_current_turn_evidence({
+        "messages": [HumanMessage(content="Explain policy"), result],
+        "turn_start_index": 0,
+        "turn_evidence": [],
+    })
+
+    assert evidence == [{"evidence_id": "policy-call", "source": "retrieve_return_policy",
+                         "outcome": "error", "payload": {"sourceError": "stale_policy_index"},
+                         "error_kind": "stale_policy_index"}]
+
+
+def test_graph_does_not_include_prior_turn_messages_in_model_context():
+    class RecordingModel:
+        seen_messages = None
+
+        def bind_tools(self, tools):
+            return self
+
+        def invoke(self, messages):
+            self.seen_messages = messages
+            return AIMessage(content="I need current information to help.")
+
+    model = RecordingModel()
+    graph = create_graph(model=model, tools=[])
+    result = graph.invoke({
+        "messages": [HumanMessage(content="Earlier order question"),
+                     AIMessage(content="The old order was delivered."),
+                     HumanMessage(content="Current refund question")],
+        "turn_start_index": 2,
+        "turn_evidence": [],
+    })
+
+    assert [message.content for message in model.seen_messages if isinstance(message, HumanMessage)] == [
+        "Current refund question"
+    ]
+    assert all(message.content != "The old order was delivered." for message in model.seen_messages)
+    assert result["turn_model_call_count"] == 1

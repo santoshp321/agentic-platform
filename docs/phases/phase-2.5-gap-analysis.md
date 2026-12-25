@@ -1,6 +1,6 @@
 # Iteration 2.5 Gap Analysis — Grounding, Guardrails, and Failure Handling
 
-**Status:** Prepared for review. No implementation changes have been made.
+**Status:** Approved for implementation. Checkpoints 1–4 are implemented and covered by deterministic tests. 2.5 remains incomplete pending full scenario-matrix review and local integration/manual verification.
 
 ## Review basis
 
@@ -52,6 +52,61 @@ No owner, model, hosting provider, infrastructure, internal API/tool, document h
 - The existing `get_recent_orders` tool returns three orders. That supports latest/second-latest and the requested product-name search in the available recent set; a product outside that set cannot be found by name without a new API, which is out of this scope. In that case the response should ask for an order number or customer selection without claiming the order does not exist.
 - No new Langfuse project, database, write endpoint, model, or RAG infrastructure is proposed.
 
-## Approval requested before implementation
+## Approval and implementation clarifications
 
-Review the proposed deterministic request/evidence layer, typed per-turn evidence/clarification, structured business-fact responses, and empty disclosure allowlist. Confirm that these are the intended smallest architectural changes for 2.5. After approval, implement the sequence above in small steps and report tests and remaining gaps at each checkpoint.
+The user approved the proposed architecture and six-step implementation sequence with these constraints:
+
+1. Keep deterministic request planning narrow: explicit order IDs, ordinal order references, product matching against retrieved recent orders, UI selection, and other clearly identifiable operations. The LLM remains responsible for interpreting less explicit language; do not build an extensive rule-based natural-language interpretation engine.
+2. Scope factual evidence to the current turn. Conversation state may retain entity references and clarification context, but earlier messages must not silently support current order, eligibility, shipment, or refund facts.
+3. Validate exact policy quotations against retrieved chunks. Keep paraphrases concise and grounded in retrieved evidence. Do not claim deterministic string checks formally prove semantic correctness.
+
+Preserve the existing architecture and infrastructure. Do not add a database, model, write endpoint, or RAG infrastructure. Implementation proceeds in reviewable checkpoints. Do not mark 2.5 complete until deterministic regression tests and relevant local integration/manual verification pass.
+
+## Checkpoint 1 — Per-turn state and evidence boundary
+
+Implemented in the Python agent:
+
+- FastAPI starts each invocation with an explicit `turn_start_index`, an empty `turn_evidence` list, and an unset `request_plan`; checkpointed messages and selected-order/clarification state remain available.
+- The LangGraph model node sends only messages from the current turn to the LLM. Earlier conversation remains in SQLite for continuity but is not included as factual evidence in the model context.
+- A graph node records current-turn tool results as typed source/outcome/payload evidence after each tool execution. Older tool messages are excluded.
+- The system instruction now states that earlier turns can clarify references but cannot establish order, eligibility, shipment, refund, or policy facts.
+
+This checkpoint established state boundaries only. At that point, deterministic request planning, evidence-required execution, response assembly/validation, and broader regression scenarios remained. Checkpoints 2–4 have since implemented those code paths. The targeted API/state tests passed (15 passed), and the full Python agent suite at that checkpoint passed (38 passed, 1 skipped); `git diff --check` passed. The skipped test requires a local Ollama embedding model that is not available in this environment. Current local verification is recorded below.
+
+## Checkpoint 2 — Narrow planning and order resolution
+
+Implemented in `request_planning.py` and the LangGraph workflow:
+
+- Recognizes only clear order details/status, return eligibility, refund status, policy/quote requests, explicit IDs, latest/second-latest references, and explicit UI context.
+- Calls the existing fixed GET tools deterministically for recognized requests. Explicit UI selection takes precedence over order references in message text.
+- Resolves latest and second-latest by the backend response's position without sorting. Matches product names only against returned recent-order product names.
+- Stores ambiguous candidates explicitly and returns a clarification; a product named in the request that matches none of the returned candidates receives a bounded no-match response.
+- Leaves unrecognized/less explicit language to the existing LLM workflow.
+
+The deterministic planner and graph tests passed as part of the full Python agent suite at this checkpoint (45 passed, 1 skipped). The skip is the local-Ollama embedding test because its model is not available in this environment. `git diff --check` passed. At the end of checkpoint 2, business-fact response assembly and failure/disclosure/write handling were still outstanding; checkpoints 3–4 have since implemented them. Full regression-matrix and manual local verification are tracked below.
+
+## Checkpoint 3 — Evidence-backed responses and output checks
+
+- Structured order, shipment, refund, and return-eligibility responses are assembled from successful current-turn API evidence. Eligibility is taken from Spring. Order-only responses do not add policy commentary.
+- Policy requests trigger retrieval. Policy synthesis receives only retrieved section titles/text; exact quoted spans must occur verbatim in retrieved chunks. When the quote check fails, the response uses an exact extractive passage. This does not prove that free-form paraphrases are semantically entailed.
+- Final citations expose readable section titles only. The frontend no longer renders document hashes.
+- Unplanned LLM responses have deterministic checks for unsupported IDs, product claims, dates, prices, addresses, statuses, eligibility, refund status, policy claims, Markdown/JSON, and internal metadata.
+- Verification: the latest full Python agent suite reports 76 passed, 1 skipped; frontend production build passed; `git diff --check` passed. The skipped test requires a local Ollama embedding model unavailable in this environment.
+
+## Checkpoint 4 — Failure, disclosure, write, and retry behavior
+
+- Existing Spring GET requests retry one transport/5xx failure. 4xx responses do not retry. No new endpoint or write tool was added.
+- Tool results carry normalized error kinds without exception text. The final response distinguishes 404 order lookup, unavailable sources, empty retrieval, and stale/unindexed policy in customer-safe language; missing fields are qualified rather than filled in.
+- The approved disclosure allowlist remains empty. Clear owner/model/hosting/internal-detail requests receive a fixed boundary response. Clear write requests are refused before any model or tool execution.
+- A detectable conflict between an explicit policy statement and the Spring eligibility result retains the Spring result and recommends human review. The implementation does not claim to prove general policy paraphrase entailment.
+- Verification: covered by the same full Python suite (76 passed, 1 skipped), frontend production build, and `git diff --check`.
+
+## Local integration and manual verification status
+
+- The existing local frontend, FastAPI agent, and Spring service were available. Previously exercised local API scenarios passed for latest-order lookup, UI selection precedence, eligibility, ambiguous and no-match products, write refusal, the empty disclosure boundary, and policy-source failure.
+- The browser product-status scenario passed after adding deterministic planning for “status of [product]” and restarting FastAPI to load the change. It returned the status for the matching recent order without calling the model.
+- The explicit order-ID status scenario also passed in the browser and returned the backend status. The app loaded and displayed both responses in plain text.
+- Successful policy retrieval, an exact-quote answer, and the rendered citation section title could not be checked. The default local Ollama endpoint refused connections, and the Ollama executable is not installed in this environment.
+- A read-only Langfuse review showed the product-status turn completed with two successful executions (`get_recent_orders`, then `get_order`), matching request/execution counts (2 each), `modelCallCount` 0, and no human-support escalation. Other recent summaries showed successful `get_order` and `check_return_eligibility` calls plus a `retrieve_return_policy` error recorded with human support required.
+
+2.5 is not complete. Remaining gates are positive policy retrieval and exact-quote/citation verification through the UI, verification of free-form LLM paths with the local model runtime, and review of the full required scenario matrix.

@@ -1,6 +1,6 @@
 # Phase 2 — Customer Support AI Agent Design (Proposed)
 
-**Status:** Approved design. Iterations 2.1, 2.3, and 2.4 implementation are complete; 2.2 selected-order interaction verification remains pending; 2.4.1 tracing is complete. Behavior/evidence gaps observed in 2.4 are assigned to the 2.5 scope review.
+**Status:** Approved design. Iterations 2.1, 2.3, and 2.4 implementation are complete; 2.2 selected-order interaction verification remains pending; 2.4.1 tracing is complete. Iteration 2.5 checkpoints 1–4 are implemented and the latest Python suite reports 76 passed, 1 skipped. Explicit-ID and product-name status checks passed locally, and safe trace summaries confirmed successful read calls. Positive policy/citation UI checks remain blocked by the unavailable local Ollama runtime. 2.5 remains incomplete.
 
 This design uses the Phase 1 repository, APIs, domain model, lifecycle rules, and policy as the source of truth. Phase 2 adds an advisory agent; it does not change Phase 1 business rules or grant the agent authority to perform business writes.
 

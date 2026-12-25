@@ -7,7 +7,7 @@ from typing import Any
 import httpx
 from langchain_core.tools import tool
 
-from customer_support_agent.policy_rag import OllamaEmbeddings, PolicyIndex
+from customer_support_agent.policy_rag import OllamaEmbeddings, PolicyIndex, PolicyNotIndexedError, StalePolicyIndexError
 from customer_support_agent.settings import (
     POLICY_DOCUMENT_PATH,
     POLICY_INDEX_PATH,
@@ -28,20 +28,47 @@ class SupportApiClient:
         self.base_url = base_url.rstrip("/")
         self.client = httpx.Client(base_url=self.base_url, timeout=timeout)
 
+    def _get_json(self, path: str, params: dict | None = None) -> Any:
+        """Retry a transient read failure once; never retry a client/business error."""
+        for attempt in range(2):
+            try:
+                response = self.client.get(path, params=params)
+            except httpx.TransportError:
+                if attempt == 0:
+                    continue
+                raise
+            if response.status_code >= 500 and attempt == 0:
+                continue
+            response.raise_for_status()
+            return response.json()
+        raise RuntimeError("Read request retry loop ended unexpectedly")
+
     def get_order(self, order_number: str) -> dict[str, Any]:
-        response = self.client.get(f"/orders/{quote(order_number, safe='')}")
-        response.raise_for_status()
-        return response.json()
+        return self._get_json(f"/orders/{quote(order_number, safe='')}")
 
     def get_recent_orders(self) -> list[dict[str, Any]]:
-        response = self.client.get("/orders/recent", params={"limit": 3})
-        response.raise_for_status()
-        return response.json()
+        return self._get_json("/orders/recent", params={"limit": 3})
 
     def check_return_eligibility(self, order_number: str) -> dict[str, Any]:
-        response = self.client.get(f"/orders/{quote(order_number, safe='')}/return-eligibility")
-        response.raise_for_status()
-        return response.json()
+        return self._get_json(f"/orders/{quote(order_number, safe='')}/return-eligibility")
+
+
+def _read_tool_result(operation) -> str:
+    """Keep downstream errors typed and customer-safe without exposing exception details."""
+    try:
+        return json.dumps(operation())
+    except httpx.HTTPStatusError as error:
+        status = error.response.status_code
+        kind = "not_found" if status == 404 else "invalid_request" if 400 <= status < 500 else "unavailable"
+        return json.dumps({"sourceError": kind})
+    except (httpx.TransportError, TimeoutError):
+        return json.dumps({"sourceError": "unavailable"})
+    except StalePolicyIndexError:
+        return json.dumps({"sourceError": "stale_policy_index"})
+    except PolicyNotIndexedError:
+        return json.dumps({"sourceError": "policy_not_indexed"})
+    except Exception:
+        return json.dumps({"sourceError": "unavailable"})
 
 
 def build_tools(
@@ -54,37 +81,40 @@ def build_tools(
     @tool
     def get_order(orderNumber: str) -> str:
         """Retrieve the current status and details for one order identified by its order number."""
-        return json.dumps(support.get_order(orderNumber))
+        return _read_tool_result(lambda: support.get_order(orderNumber))
 
     @tool
     def get_recent_orders() -> str:
         """Retrieve exactly the three most recently created orders for the single demo customer."""
-        return json.dumps(support.get_recent_orders())
+        return _read_tool_result(support.get_recent_orders)
 
     @tool
     def check_return_eligibility(orderNumber: str) -> str:
         """Retrieve the authoritative deterministic return eligibility result for a known order."""
-        return json.dumps(support.check_return_eligibility(orderNumber))
+        return _read_tool_result(lambda: support.check_return_eligibility(orderNumber))
 
     @tool
     def retrieve_return_policy(query: str, productType: str | None = None) -> str:
         """Retrieve policy passages relevant to a return or refund policy question."""
         search_query = f"{productType}: {query}" if productType else query
-        with safe_observation(
-            get_configured_langfuse_client(),
-            name="retrieve-return-policy",
-            as_type="retriever",
-        ) as observation:
-            results = policy_index.search(search_query, POLICY_DOCUMENT_PATH, limit=3)
-            safe_update_observation(observation, output={
-                "chunkCount": len(results),
-                "sectionTitles": list(dict.fromkeys(item.section_title for item in results)),
-                "documentHashes": list(dict.fromkeys(item.document_hash for item in results)),
-            })
-        return json.dumps({"chunks": [
-            {"chunkId": item.chunk_id, "sectionTitle": item.section_title, "text": item.text,
-             "sourcePath": item.source_path, "documentHash": item.document_hash, "score": item.score}
-            for item in results
-        ]})
+        def retrieve():
+            with safe_observation(
+                get_configured_langfuse_client(),
+                name="retrieve-return-policy",
+                as_type="retriever",
+            ) as observation:
+                results = policy_index.search(search_query, POLICY_DOCUMENT_PATH, limit=3)
+                safe_update_observation(observation, output={
+                    "chunkCount": len(results),
+                    "sectionTitles": list(dict.fromkeys(item.section_title for item in results)),
+                    "documentHashes": list(dict.fromkeys(item.document_hash for item in results)),
+                })
+            return {"chunks": [
+                {"chunkId": item.chunk_id, "sectionTitle": item.section_title, "text": item.text,
+                 "sourcePath": item.source_path, "documentHash": item.document_hash, "score": item.score}
+                for item in results
+            ]}
+
+        return _read_tool_result(retrieve)
 
     return [get_order, get_recent_orders, check_return_eligibility, retrieve_return_policy]

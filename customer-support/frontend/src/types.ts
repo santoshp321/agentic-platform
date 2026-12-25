@@ -18,7 +18,7 @@ export type RecentOrder = {
 export type SelectedOrderContext = { orderNumber: string; source: 'ui' | 'natural_language' }
 export type Eligibility = { eligible: boolean; deadline: string | null; reasonCode: string | null; message: string }
 export type ApiError = { code: string; message: string }
-export type AgentCitation = { chunkId: string; sectionTitle: string; sourcePath: string; documentHash: string }
+export type AgentCitation = { sectionTitle: string }
 export type AgentChatResponse = {
   threadId: string; answer: string; selectedOrderNumber: string | null
   selectedOrderSource: 'UI' | 'NATURAL_LANGUAGE' | null

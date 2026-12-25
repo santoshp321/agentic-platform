@@ -1,6 +1,6 @@
 # Phase 2 — Customer Support AI Agent
 
-**Status:** Iterations 2.1, 2.3, and 2.4 implementation are complete; 2.2 selected-order interaction verification remains pending. Iteration 2.4 behavior acceptance is being completed through the proposed 2.5 grounding and response guardrails. Phase 1 is complete.
+**Status:** Iterations 2.1, 2.3, and 2.4 implementation are complete; 2.2 selected-order interaction verification remains pending. Iteration 2.5 implementation is in progress; 2.4 behavior acceptance remains open until the 2.5 regression and manual verification gates pass. Phase 1 is complete.
 
 ## Objective
 
@@ -87,9 +87,9 @@ Build a local-first, recommendation-only AI agent that can understand customer r
 - **Deliverables:** Evidence/response guardrails, documented fallback behavior, and deterministic tests.
 - **Acceptance:** No order, ranking, date, status, eligibility, or policy claim is asserted without corresponding successful evidence; API eligibility is never overridden; fabricated citations and unsupported claims are rejected; replies stay on-topic, use customer-friendly wording, and render without raw Markdown syntax in the current UI; product-name and ordinal-order requests resolve only from tool results or ask for clarification; internal/system descriptions are limited to the approved disclosure policy; missing/gap/error/write cases receive safe, truthful responses; no write tool is introduced.
 - **Verification/testing:** Add deterministic cases for every behavior listed above, including order-only requests that must not trigger unsolicited return-policy commentary; exact product-name match, ambiguous/no match; newest and second-newest ordering from backend results; user-requested order details plus eligibility in one response; policy-only explanation and exact quote backed by retrieval; no retrieved text; no tool result but a model-generated claim; false dates/status/prices/order IDs; refusal to invent owner/model/hosting facts or reveal internals; plain-text formatting; repeated follow-up without redundant tool calls; transient/permanent source failures; conflicts between API eligibility and policy; prompt injection/write requests. Manually exercise relevant cases and inspect traces to verify that required tools/retrieval ran and the answer used their output.
-- **Status:** Scope prepared for review; implementation not started.
+- **Status:** Approved and in progress. Checkpoints 1–4 (current-turn evidence, narrow planning/order resolution, response assembly/guardrails, and failure/disclosure handling) are implemented and tested; full-scope regression review and local integration/manual verification remain.
 
-#### 2.5 decision for review: how to enforce required evidence
+#### 2.5 decision: how to enforce required evidence
 
 The current graph lets the model finish without tools, which produced the observed unsupported claims. The selected-order/product-name, response-scope, factual accuracy, formatting, and internal-disclosure cases above also need deterministic handling and evaluation. Options for mandatory evidence retrieval:
 
@@ -97,7 +97,35 @@ The current graph lets the model finish without tools, which produced the observ
 2. **Deterministic required-source gate (recommended):** Retain model tool choice for flexible workflows, then use deterministic request/evidence rules to identify mandatory sources. Invoke a missing required read tool (eligibility API for eligibility; policy retrieval for policy quotes/explanations), and allow only claims supported by the returned evidence. If classification or a source remains uncertain, fail closed. This improves completeness and reliability but adds explicit routing rules that must be tested.
 3. **LLM planner plus evidence gate:** Add a structured planner call to identify intent and required sources, then validate and execute missing sources. This keeps planning model-driven but adds another model call and does not remove the need for deterministic evidence checks.
 
-The recommended option is 2.5.2. Approval is required before implementation because this choice changes how the graph decides to retrieve business and policy evidence. Also confirm the disclosure policy for verified model/runtime identity: recommended default is to share only explicitly allowlisted, verified non-secret facts when asked, and otherwise say the information is not available to the assistant. The plain-text response contract follows the current frontend behavior; changing the UI to render Markdown is an alternative but would add a dependency and is not recommended for this iteration.
+The deterministic required-source/evidence approach is approved for 2.5 implementation. Keep request planning limited to clearly identifiable operations and leave less explicit language interpretation to the LLM. Earlier turns may retain entity references and clarification context but cannot serve as current factual evidence. Exact quotation checks must match retrieved chunks; concise policy paraphrases should be grounded in retrieved text, with no claim that string checks prove semantic correctness. The disclosure allowlist remains empty unless verified facts are explicitly approved. Preserve the existing architecture and plain-text UI contract.
+
+#### Checkpoint 1 — Current-turn state and evidence boundary
+
+- **Implementation:** FastAPI passes the current-turn message boundary, clears `turn_evidence`, and initializes `request_plan`. LangGraph excludes earlier messages from the model context and records current-turn tool results as typed evidence. Selected-order and pending-clarification context continue through the existing checkpoint.
+- **Reason:** Prior messages and tool output were available to every model call, so old facts could silently support a new answer. This boundary preserves conversation references while separating factual evidence by turn.
+- **Verification:** Targeted API/state tests pass (15 passed). Full agent suite passes (38 passed, 1 skipped); `git diff --check` passes. The skipped test requires a local Ollama embedding model that is not available in this environment.
+- **At this checkpoint:** Request planning and mandatory source execution, evidence-backed response assembly and exact quote checks, and failure/disclosure handling were still outstanding; checkpoints 2–4 have since implemented these paths. Full regression scenarios and local integration/manual verification remain open as detailed below.
+
+#### Checkpoint 2 — Narrow request planning and order resolution
+
+- **Implementation:** Added a small deterministic planner for explicit order IDs, selected UI order, latest/second-latest references, clear product references, order-status/details requests, return eligibility, refund status, and explicit policy requests. It invokes the fixed read tools. Latest/second-latest use the recent-order response position; product names are matched against returned candidates only. Multiple/no product matches and unspecified orders return a structured pending-selection/no-match result. UI selection takes precedence over natural-language order identification.
+- **Reason:** These operations are directly identifiable and should not depend on model ranking or product-name guesswork. Other less explicit language remains with the LLM.
+- **Verification:** Deterministic planner/graph tests cover source calls, backend-order ordinals, exact product matches, ambiguity, no match, and UI precedence. Full agent suite passes (45 passed, 1 skipped); the skipped test requires a local Ollama embedding model. `git diff --check` passes.
+- **At this checkpoint:** Deterministic business-fact response assembly, policy response/citation checks, failure/conflict behavior, and disclosure/write handling were still outstanding; checkpoints 3–4 have since implemented these paths. Full required regression matrix and local integration/manual verification remain open as detailed below.
+
+#### Checkpoint 3 — Evidence-backed responses and output checks
+
+- **Implementation:** Recognized order, shipment, refund, and eligibility responses are assembled from current-turn API evidence. Eligibility remains the Spring result. Policy requests retrieve chunks first; the LLM receives only section titles and text for a concise policy answer. Explicit quotations are checked against retrieved chunk text and fall back to an exact extractive quote if needed. Citation responses and the UI now show section titles without hashes. Unplanned model answers pass a conservative guard for unsupported order IDs, product names, dates, prices, addresses, statuses, eligibility, refund, and policy claims.
+- **Reason:** The model must not supply business facts or reuse conversation history as evidence. Exact quote checks are reliable for quoted substrings; the policy paraphrase guard does not claim to prove semantic entailment.
+- **Verification:** Deterministic response and graph tests pass; the latest full agent suite reports 76 passed, 1 skipped. Frontend production build and `git diff --check` pass. The skipped test requires a local Ollama embedding model unavailable in this environment.
+- **At this checkpoint:** Full scenario-matrix review and local integration/manual verification against Spring, Ollama, Chroma, the UI, and Langfuse were still outstanding. Checkpoint 4 and the local verification section below record subsequent results.
+
+#### Checkpoint 4 — Failures, disclosure, writes, and bounded retries
+
+- **Implementation:** Read APIs retry a transport or 5xx failure once and do not retry 4xx responses. Tool errors become typed, customer-safe source outcomes; empty policy retrieval, stale/unindexed policy, missing fields, and order-not-found outcomes receive distinct limitations. Explicit owner/model/hosting/internal-information requests receive a fixed boundary response from an empty disclosure allowlist. Write requests are refused before model/tool execution. Explicit policy/eligibility conflicts preserve the backend verdict and request human review.
+- **Reason:** Source failures must not be mistaken for empty results or plausible facts, and the agent remains read-only.
+- **Verification:** Mock tests cover retry bounds, no retry on 404, normalized source errors, disclosure/write paths with no tool invocation, and policy/eligibility conflict handling. The latest full agent suite reports 76 passed, 1 skipped; frontend production build and `git diff --check` pass.
+- **Remaining gaps:** Local API checks passed for latest-order lookup, UI selection precedence, eligibility, ambiguity/no-match products, write refusal, the empty disclosure boundary, and policy-source failure. In the browser, both an explicit order-ID status request and a product-name status request passed; the product path used successful `get_recent_orders` and `get_order` calls and zero model calls in Langfuse. The local Ollama executable is absent, so positive policy retrieval, exact-quote output, and citation display remain unverified. Full scenario-matrix review and these positive policy/model checks remain; 2.5 is not complete.
 
 ### 2.6 Evaluation
 

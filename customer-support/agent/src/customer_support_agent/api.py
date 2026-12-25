@@ -57,6 +57,13 @@ def summarize_tool_executions(messages: list) -> list[dict[str, str]]:
         name = _safe_tool_name(getattr(message, "name", None))
         raw_status = getattr(message, "status", None)
         outcome = raw_status if raw_status in {"success", "error"} else "unknown"
+        if outcome == "success":
+            try:
+                payload = json.loads(message.content)
+                if isinstance(payload, dict) and payload.get("sourceError"):
+                    outcome = "error"
+            except (TypeError, ValueError):
+                pass
         summaries.append({"name": name, "outcome": outcome})
     return summaries
 
@@ -192,6 +199,10 @@ def create_app(graph=None, checkpoint_path=AGENT_CHECKPOINT_PATH) -> FastAPI:
                 with safe_session_context(str(thread_id)):
                     result = app.state.graph.invoke(
                         {"messages": [HumanMessage(content=request.message)],
+                         "turn_start_index": prior_message_count,
+                         "turn_model_call_count": 0,
+                         "request_plan": None,
+                         "turn_evidence": [],
                          "selected_order_number": selected, "selected_order_source": source,
                          "pending_order_candidates": pending, "needs_human_support": False},
                         config={
@@ -203,6 +214,9 @@ def create_app(graph=None, checkpoint_path=AGENT_CHECKPOINT_PATH) -> FastAPI:
                     )
                 all_messages = result.get("messages", []) or []
                 turn_messages = all_messages[prior_message_count:]
+                selected = result.get("selected_order_number", selected)
+                source = result.get("selected_order_source", source)
+                pending = result.get("pending_order_candidates", pending) or []
                 tool_requests = summarize_tool_requests(turn_messages)
                 tool_executions = summarize_tool_executions(turn_messages)
                 has_tool_error = any(call["outcome"] == "error" for call in tool_executions)
@@ -217,7 +231,7 @@ def create_app(graph=None, checkpoint_path=AGENT_CHECKPOINT_PATH) -> FastAPI:
                     else "completed_with_tool_error" if has_tool_error
                     else "completed",
                     "graphExecuted": True,
-                    "modelCallCount": sum(isinstance(message, AIMessage) for message in turn_messages),
+                    "modelCallCount": int(result.get("turn_model_call_count", 0)),
                     "toolRequestCount": len(tool_requests),
                     "toolRequests": tool_requests,
                     "toolExecutionCount": len(tool_executions),
@@ -234,20 +248,10 @@ def create_app(graph=None, checkpoint_path=AGENT_CHECKPOINT_PATH) -> FastAPI:
                                 pendingOrderSelection=pending or None, citations=[], needsHumanSupport=True)
         messages = result.get("messages", [])
         answer = str(messages[-1].content) if messages else "I couldn't produce a response. Please contact customer support."
-        # Preserve candidate choices when the model explicitly asks the customer to identify an order.
-        if any(term in answer.lower() for term in ("which order", "choose an order", "identify the order")):
-            for message in messages:
-                if getattr(message, "name", None) == "get_recent_orders":
-                    try:
-                        values = json.loads(message.content)
-                        if isinstance(values, list):
-                            pending = values
-                    except (ValueError, TypeError):
-                        pass
         last_user_text = request.message.upper()
         if selected is None:
             # Only persist a natural-language order number when it is supported by a read tool result.
-            tool_order_numbers = {item.get("orderNumber") for message in messages if getattr(message, "name", None) == "get_order"
+            tool_order_numbers = {item.get("orderNumber") for message in turn_messages if getattr(message, "name", None) == "get_order"
                                   for item in [json.loads(message.content)] if isinstance(item, dict)}
             found = [number for number in tool_order_numbers if number and number.upper() in last_user_text]
             if len(found) == 1:
@@ -258,7 +262,7 @@ def create_app(graph=None, checkpoint_path=AGENT_CHECKPOINT_PATH) -> FastAPI:
                 "selected_order_number": selected,
                 "selected_order_source": source,
             })
-        citations = parse_policy_citations(messages)
+        citations = parse_policy_citations(turn_messages)
         return ChatResponse(threadId=thread_id, answer=answer, selectedOrderNumber=selected,
                             selectedOrderSource=source, pendingOrderSelection=pending or None,
                             citations=citations, needsHumanSupport=bool(result.get("needs_human_support", False)))
