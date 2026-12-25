@@ -3,6 +3,7 @@ from __future__ import annotations
 from contextlib import contextmanager, nullcontext
 from types import SimpleNamespace
 import sqlite3
+import json
 
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langgraph.checkpoint.sqlite import SqliteSaver
@@ -16,6 +17,7 @@ from customer_support_agent.api import (
 )
 from customer_support_agent.graph import collect_current_turn_evidence, create_graph
 from customer_support_agent import api as agent_api
+from planner_fixtures import structured, stub_model
 
 
 def post(app, payload):
@@ -58,6 +60,23 @@ def test_new_chat_returns_thread_id_and_passes_explicit_order_context(tmp_path):
     assert graph.invocations[0][0]["selected_order_number"] == "ORD-1"
 
 
+def test_selected_order_source_and_existing_provenance_are_preserved(tmp_path):
+    graph = FakeGraph()
+    provenance = {"order_number": "ORD-1", "source": "ordinal", "reference_kind": "ordinal",
+                  "ordinal_position": 3, "backend_position": 3}
+    graph.values = {"messages": [], "pending_order_candidates": [], "selected_order_number": "ORD-1",
+                    "selected_order_source": "NATURAL_LANGUAGE", "selection_provenance": provenance}
+
+    response = post(create_app(graph=graph, checkpoint_path=tmp_path / "unused.sqlite"),
+                    {"message": "How did you arrive at ORD-1?", "selectedOrderNumber": "ORD-1",
+                     "selectedOrderSource": "NATURAL_LANGUAGE"})
+
+    assert response.status_code == 200
+    state = graph.invocations[0][0]
+    assert state["selected_order_source"] == "NATURAL_LANGUAGE"
+    assert state["selection_provenance"] == provenance
+
+
 def test_configured_trace_handler_is_passed_to_graph(tmp_path):
     graph = FakeGraph()
     app = create_app(graph=graph, checkpoint_path=tmp_path / "unused.sqlite")
@@ -95,6 +114,23 @@ def test_trace_tool_execution_summary_keeps_names_and_normalized_outcomes():
         {"name": "get_order", "outcome": "success"},
         {"name": "retrieve_return_policy", "outcome": "error"},
     ]
+
+
+def test_trace_failure_categories_distinguish_spring_policy_and_model_failures():
+    from customer_support_agent.api import _failure_categories
+
+    categories = _failure_categories([
+        ToolMessage(content='{"sourceError":"unavailable"}', tool_call_id="a", name="get_order"),
+        ToolMessage(content='{"sourceError":"policy_not_indexed"}', tool_call_id="b", name="retrieve_return_policy"),
+    ], {"conversation": "model_connection"})
+
+    assert categories == {"spring_api", "policy_retrieval", "model_connection"}
+
+
+def test_trace_failure_categories_keep_invalid_planner_output_distinct():
+    from customer_support_agent.api import _failure_categories
+
+    assert _failure_categories([], {"planner": "planner_invalid_output"}) == {"planner_invalid_output"}
 
 
 def _capture_chat_trace(monkeypatch, environment, message, answer):
@@ -160,16 +196,18 @@ def test_chat_trace_omits_user_and_assistant_text_in_production(monkeypatch):
 
 def test_explicit_null_clears_order_context_but_omission_preserves_it(tmp_path):
     graph = FakeGraph()
-    graph.values = {"pending_order_candidates": [], "selected_order_number": "ORD-1", "selected_order_source": "UI"}
+    graph.values = {"pending_order_candidates": [], "selected_order_number": "ORD-1", "selected_order_source": "UI",
+                    "selection_provenance": {"order_number": "ORD-1", "source": "ui"}}
     response = post(create_app(graph=graph, checkpoint_path=tmp_path / "unused.sqlite"),
                     {"message": "Explain returns", "selectedOrderNumber": None})
 
     assert response.status_code == 200
     assert graph.invocations[0][0]["selected_order_number"] is None
     assert graph.invocations[0][0]["selected_order_source"] is None
+    assert graph.invocations[0][0]["selection_provenance"] is None
 
 
-def test_pending_selection_rejects_arbitrary_order_without_running_graph(tmp_path):
+def test_pending_selection_rejects_arbitrary_order_after_running_planner(tmp_path):
     graph = FakeGraph()
     graph.values = {"pending_order_candidates": [{"orderNumber": "ORD-1"}, {"orderNumber": "ORD-2"}],
                     "selected_order_number": None, "selected_order_source": None}
@@ -178,7 +216,9 @@ def test_pending_selection_rejects_arbitrary_order_without_running_graph(tmp_pat
 
     assert response.status_code == 200
     assert response.json()["pendingOrderSelection"] == graph.values["pending_order_candidates"]
-    assert graph.invocations == []
+    assert len(graph.invocations) == 1
+    assert graph.invocations[0][0]["pending_order_candidates"] == graph.values["pending_order_candidates"]
+    assert graph.invocations[0][0]["selected_order_number"] is None
 
 
 def test_pending_selection_accepts_natural_language_candidate_and_resumes(tmp_path):
@@ -213,19 +253,46 @@ def test_graph_error_is_logged_and_returns_safe_fallback(tmp_path, caplog):
     assert "test graph failure" in caplog.text
 
 
-def test_sqlite_checkpointer_resumes_messages_and_selected_context(tmp_path):
-    class FixedModel:
-        def bind_tools(self, tools):
-            return self
+def test_graph_error_returns_successful_partial_order_evidence(tmp_path):
+    class PartialGraph(FakeGraph):
+        def __init__(self):
+            super().__init__()
+            self.values = {
+                "request_plan": {"requested_tasks": ["order_details", "eligibility"], "requires_order": True,
+                                 "resolution_status": "ready", "resolved_order_number": "ORD-1"},
+                "turn_evidence": [{"evidence_id": "ok", "source": "get_order", "outcome": "success",
+                                   "payload": {"orderNumber": "ORD-1", "status": "DELIVERED",
+                                               "quantity": 1, "product": {"name": "Desk Lamp"}}}],
+                "selected_order_number": "ORD-1", "selected_order_source": "NATURAL_LANGUAGE",
+            }
 
-        def invoke(self, messages):
-            return AIMessage(content="I can help with that order.")
+        def invoke(self, state, config):
+            self.values["messages"] = [*state["messages"], ToolMessage(
+                content=json.dumps({"orderNumber": "ORD-1", "status": "DELIVERED", "quantity": 1,
+                                    "product": {"name": "Desk Lamp"}}),
+                tool_call_id="ok", name="get_order", status="success",
+            )]
+            self.values["turn_start_index"] = state["turn_start_index"]
+            raise RuntimeError("later graph node failed")
+
+    response = post(create_app(graph=PartialGraph()), {"message": "Show details and eligibility for ORD-1"})
+    body = response.json()
+
+    assert "product: Desk Lamp" in body["answer"]
+    assert "workflow stopped before every requested task" in body["answer"]
+    assert "eligibility" in body["answer"]
+    assert body["needsHumanSupport"] is True
+
+
+def test_sqlite_checkpointer_resumes_messages_and_selected_context(tmp_path):
+    fixed_model = lambda: stub_model({"Tell me about ORD-1": structured("conversation")},
+                                     response="I can help with that order.")
 
     path = tmp_path / "agent.sqlite"
     first_connection = sqlite3.connect(str(path), check_same_thread=False)
     first_saver = SqliteSaver(first_connection)
     first_saver.setup()
-    first_graph = create_graph(first_saver, model=FixedModel(), tools=[])
+    first_graph = create_graph(first_saver, model=fixed_model(), tools=[])
     config = {"configurable": {"thread_id": "thread-1"}}
     first_graph.invoke({"messages": [HumanMessage(content="Tell me about ORD-1")],
                         "selected_order_number": "ORD-1", "selected_order_source": "UI"}, config)
@@ -234,7 +301,7 @@ def test_sqlite_checkpointer_resumes_messages_and_selected_context(tmp_path):
     second_connection = sqlite3.connect(str(path), check_same_thread=False)
     second_saver = SqliteSaver(second_connection)
     second_saver.setup()
-    resumed_graph = create_graph(second_saver, model=FixedModel(), tools=[])
+    resumed_graph = create_graph(second_saver, model=fixed_model(), tools=[])
     state = resumed_graph.get_state(config).values
     second_connection.close()
 
@@ -294,17 +361,8 @@ def test_current_turn_evidence_preserves_normalized_source_error():
 
 
 def test_graph_does_not_include_prior_turn_messages_in_model_context():
-    class RecordingModel:
-        seen_messages = None
-
-        def bind_tools(self, tools):
-            return self
-
-        def invoke(self, messages):
-            self.seen_messages = messages
-            return AIMessage(content="I need current information to help.")
-
-    model = RecordingModel()
+    model = stub_model({"Current refund question": structured("conversation")},
+                       response="I need current information to help.")
     graph = create_graph(model=model, tools=[])
     result = graph.invoke({
         "messages": [HumanMessage(content="Earlier order question"),
@@ -314,8 +372,8 @@ def test_graph_does_not_include_prior_turn_messages_in_model_context():
         "turn_evidence": [],
     })
 
-    assert [message.content for message in model.seen_messages if isinstance(message, HumanMessage)] == [
+    assert [message.content for message in model.response_inputs if isinstance(message, HumanMessage)] == [
         "Current refund question"
     ]
-    assert all(message.content != "The old order was delivered." for message in model.seen_messages)
-    assert result["turn_model_call_count"] == 1
+    assert result["turn_model_call_count"] == 2  # Planner plus response generation.
+    assert model.planner_calls == 1

@@ -1,0 +1,334 @@
+from __future__ import annotations
+
+import json
+
+import httpx
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from langchain_core.tools import tool
+from ollama import ResponseError
+
+from customer_support_agent.graph import create_graph
+from customer_support_agent.request_planning import SelectionProvenance
+from planner_fixtures import reference, structured, stub_model
+
+
+MIXED_REQUEST = (
+    "Can you give me details about my 3rd latest order? I want to return it. Is it eligible? "
+    "What else do I need to do? Also, tell me a bit about yourself and where are you from?"
+)
+TSHIRT_REQUEST = (
+    "Sure. I ordered a T shirt recently. Could you please share details about it? "
+    "and I am interested in returning it. not sure if I can. can you help me with this?"
+)
+FOLLOWUP = "That is an order that I asked about. What is the issue? what do you need from me?"
+
+
+def _default_plans():
+    third = reference("ordinal", ordinal_position=3)
+    product = reference("product_name", value="T shirt")
+    explicit_2 = reference("explicit_order_number", value="ORD-2")
+    return {
+        "Hello! How are you?": structured("greeting"),
+        "Heya there! Merry christmas!": structured("greeting"),
+        "Hi, good morning!": structured("greeting"),
+        MIXED_REQUEST: structured("order_details", "eligibility", "next_steps", "assistant_profile",
+                                  order_reference=third),
+        TSHIRT_REQUEST: structured("order_details", "eligibility", order_reference=product),
+        "How did you arrive at ORD-3?": structured("selection_explanation",
+                                                   order_reference=reference("explicit_order_number", value="ORD-3")),
+        "How did you arrive at ORD-2?": structured("selection_explanation",
+                                                   order_reference=reference("explicit_order_number", value="ORD-2")),
+        FOLLOWUP: structured("order_details", "eligibility", "order_context_followup", order_reference=product),
+        "Check eligibility for ORD-2 and tell me which model you are.": structured(
+            "eligibility", "restricted_disclosure", order_reference=explicit_2, restricted_topics=["model"]),
+        "Check return eligibility for my latest order.": structured("eligibility", order_reference=reference("latest")),
+        "Show the status for my order for Wireless Headphones.": structured(
+            "order_status", order_reference=reference("product_name", value="Wireless Headphones")),
+        "What is the status of Daily Moisturizer?": structured(
+            "order_status", order_reference=reference("product_name", value="Daily Moisturizer")),
+        "What is the status of order ORD-1 and explain the return policy?": structured(
+            "order_status", "policy", order_reference=reference("explicit_order_number", value="ORD-1")),
+    }
+
+
+def _workflow(fail_source: str | None = None, fail_model: bool = False, plans=None):
+    calls: list[str] = []
+    orders = [
+        {"orderNumber": "ORD-1", "createdAt": "2026-12-24T00:00:00Z", "status": "DELIVERED",
+         "quantity": 1, "product": {"name": "Desk Lamp"}},
+        {"orderNumber": "ORD-2", "createdAt": "2026-12-23T00:00:00Z", "status": "DELIVERED",
+         "quantity": 2, "product": {"name": "Daily Moisturizer"}},
+        {"orderNumber": "ORD-3", "createdAt": "2026-12-22T00:00:00Z", "status": "DELIVERED",
+         "quantity": 1, "product": {"name": "Cotton T-Shirt"}},
+    ]
+    policy = {"chunks": [{
+        "chunkId": "chunk-1", "sectionTitle": "Return process",
+        "text": "Start a return request through the support workflow after an order is delivered.",
+        "sourcePath": "policy.docx", "documentHash": "hash", "score": 1.0,
+    }]}
+
+    def result(name: str, payload):
+        calls.append(name)
+        if fail_source == name:
+            return json.dumps({"sourceError": "unavailable"})
+        return json.dumps(payload)
+
+    @tool
+    def get_recent_orders() -> str:
+        """Retrieve recent orders in backend order."""
+        return result("get_recent_orders", orders)
+
+    @tool
+    def get_order(orderNumber: str) -> str:
+        """Retrieve current order details."""
+        item = next(order for order in orders if order["orderNumber"] == orderNumber)
+        return result("get_order", item)
+
+    @tool
+    def check_return_eligibility(orderNumber: str) -> str:
+        """Retrieve authoritative return eligibility."""
+        return result("check_return_eligibility", {
+            "eligible": True, "message": "Eligible for a return request.", "deadline": "2027-01-05",
+        })
+
+    @tool
+    def retrieve_return_policy(query: str) -> str:
+        """Retrieve return process policy text."""
+        return result("retrieve_return_policy", policy)
+
+    model = stub_model(
+        plans or _default_plans(),
+        response=policy["chunks"][0]["text"],
+        response_error=httpx.ConnectError("Ollama unavailable") if fail_model else None,
+    )
+    graph = create_graph(model=model, tools=[get_recent_orders, get_order, check_return_eligibility, retrieve_return_policy])
+    return graph, calls, orders, model
+
+
+def _answer(result) -> str:
+    return str(result["messages"][-1].content)
+
+
+def _invoke(graph, message: str, **state):
+    return graph.invoke({
+        "messages": [HumanMessage(content=message)], "turn_start_index": 0, "turn_evidence": [], **state,
+    })
+
+
+def test_planner_runs_on_greeting_variations_without_business_tools_or_rag():
+    graph, calls, _, model = _workflow()
+    for greeting in ("Hello! How are you?", "Heya there! Merry christmas!", "Hi, good morning!"):
+        result = _invoke(graph, greeting)
+        assert result["request_plan"]["requested_tasks"] == ["greeting"]
+        assert "I'm here and ready to help" in _answer(result)
+        assert calls == []
+    assert model.planner_calls == 3
+    assert model.structured_schema.__name__ == "PlannerSchema"
+    assert model.structured_method == "json_schema"
+    assert model.response_calls == 0
+
+
+def test_greeting_with_business_intents_keeps_both_and_calls_only_required_sources():
+    query = "Heya, show my third latest order and check if I can return it."
+    planner_output = structured("greeting", "order_details", "eligibility",
+                                order_reference=reference("ordinal", ordinal_position=3))
+    graph, calls, _, model = _workflow(plans={query: planner_output})
+    result = _invoke(graph, query)
+
+    assert result["request_plan"]["requested_tasks"] == ["greeting", "order_details", "eligibility"]
+    assert calls == ["get_recent_orders", "get_order", "check_return_eligibility"]
+    assert "Hi! I'm here and ready to help" in _answer(result)
+    assert "Return eligibility for Order ORD-3: eligible." in _answer(result)
+    assert model.planner_calls == 1
+
+
+def test_order_reference_phrasings_map_to_typed_references_and_backend_resolution():
+    cases = {
+        "Show details for my latest order.": reference("latest"),
+        "Tell me about the second most recent order.": reference("ordinal", ordinal_position=2),
+        "Show my third newest purchase.": reference("ordinal", ordinal_position=3),
+        "Give details for ORD-2.": reference("explicit_order_number", value="ORD-2"),
+        "Tell me about the T shirt I bought.": reference("product_name", value="T shirt"),
+    }
+    plans = {query: structured("order_details", order_reference=order_ref)
+             for query, order_ref in cases.items()}
+    graph, _, _, model = _workflow(plans=plans)
+
+    for query, expected_reference in cases.items():
+        result = _invoke(graph, query)
+        plan = result["request_plan"]
+        assert plan["requested_tasks"] == ["order_details"]
+        assert plan["resolution_status"] == "ready"
+        if expected_reference.kind == "explicit_order_number":
+            assert plan["resolved_order_number"] == "ORD-2"
+        elif expected_reference.kind == "product_name":
+            assert plan["reference_kind"] == "product"
+            assert plan["resolved_order_number"] == "ORD-3"
+        else:
+            assert plan["ordinal_position"] == (1 if expected_reference.kind == "latest"
+                                                 else expected_reference.ordinal_position)
+            assert plan["backend_position"] == plan["ordinal_position"]
+    assert model.planner_calls == len(cases)
+
+
+def test_mixed_intent_request_executes_every_task_and_uses_backend_ordinal():
+    graph, calls, _, model = _workflow()
+    result = _invoke(graph, MIXED_REQUEST)
+    answer = _answer(result)
+
+    assert calls == ["get_recent_orders", "retrieve_return_policy", "get_order", "check_return_eligibility"]
+    assert all(fragment in answer for fragment in [
+        "Order ORD-3", "product: Cotton T-Shirt", "Return eligibility for Order ORD-3: eligible.",
+        "Start a return request through the support workflow", "I'm an AI customer-support assistant",
+    ])
+    assert result["selection_provenance"]["ordinal_position"] == 3
+    assert result["selection_provenance"]["backend_position"] == 3
+    assert model.planner_calls == 1
+
+
+def test_product_order_details_and_return_interest_resolve_from_retrieved_orders():
+    graph, calls, _, _ = _workflow()
+    result = _invoke(graph, TSHIRT_REQUEST)
+    answer = _answer(result)
+
+    assert calls == ["get_recent_orders", "get_order", "check_return_eligibility"]
+    assert "product: Cotton T-Shirt" in answer
+    assert "Return eligibility for Order ORD-3: eligible." in answer
+
+
+def test_each_source_failure_preserves_independent_successes_and_identifies_next_step():
+    cases = [
+        ("get_recent_orders", "couldn't retrieve recent orders", "I'm an AI customer-support assistant"),
+        ("get_order", "couldn't retrieve current order details", "Return eligibility for Order ORD-3: eligible."),
+        ("check_return_eligibility", "couldn't verify return eligibility", "product: Cotton T-Shirt"),
+        ("retrieve_return_policy", "couldn't retrieve the current return-process guidance", "Return eligibility for Order ORD-3: eligible."),
+    ]
+    for failed_source, limitation, retained in cases:
+        graph, calls, _, _ = _workflow(fail_source=failed_source)
+        answer = _answer(_invoke(graph, MIXED_REQUEST))
+        assert limitation in answer, (failed_source, answer)
+        assert retained in answer, (failed_source, answer)
+        assert "Please try again or contact customer support" in answer, (failed_source, answer)
+        assert calls.count(failed_source) == 1
+
+
+def test_policy_generation_model_failure_keeps_business_results_and_policy_evidence_fallback():
+    graph, calls, _, model = _workflow(fail_model=True)
+    result = _invoke(graph, MIXED_REQUEST)
+    answer = _answer(result)
+
+    assert "product: Cotton T-Shirt" in answer
+    assert "Return eligibility for Order ORD-3: eligible." in answer
+    assert "From Return process:" in answer
+    assert "couldn't retrieve" not in answer
+    assert calls.count("retrieve_return_policy") == 1
+    assert result["task_failures"]["policy"] == "model_connection"
+    assert model.planner_calls == 1 and model.response_calls == 1
+
+
+def test_selection_followup_reuses_provenance_and_verifies_current_list_not_old_facts():
+    graph, calls, _, _ = _workflow()
+    provenance: SelectionProvenance = {
+        "order_number": "ORD-3", "source": "ordinal", "reference_kind": "ordinal",
+        "ordinal_position": 3, "backend_position": 3,
+    }
+    result = graph.invoke({
+        "messages": [HumanMessage(content="Earlier selection"),
+                     ToolMessage(content='{"orderNumber":"ORD-OLD","status":"SHIPPED"}',
+                                 tool_call_id="old", name="get_order"),
+                     HumanMessage(content="How did you arrive at ORD-3?")],
+        "turn_start_index": 2, "selected_order_number": "ORD-3", "selected_order_source": "NATURAL_LANGUAGE",
+        "selection_provenance": provenance, "turn_evidence": [],
+    })
+    answer = _answer(result)
+
+    assert calls == ["get_recent_orders"]
+    assert "interpreted your request as the 3rd latest order" in answer
+    assert "current recent-order list also places ORD-3 at position 3" in answer
+    assert "ORD-OLD" not in answer and "SHIPPED" not in answer
+
+
+def test_ui_selection_explanation_needs_no_business_retrieval():
+    graph, calls, _, _ = _workflow()
+    result = _invoke(graph, "How did you arrive at ORD-2?", selected_order_number="ORD-2",
+                     selected_order_source="UI")
+
+    assert calls == []
+    assert "ORD-2, the order selected in the UI" in _answer(result)
+
+
+def test_order_context_followup_uses_saved_selection_without_reusing_old_evidence():
+    plans = _default_plans()
+    plans[FOLLOWUP] = structured("order_context_followup")
+    graph, calls, _, _ = _workflow(plans=plans)
+    result = _invoke(graph, FOLLOWUP, selected_order_number="ORD-3", selected_order_source="NATURAL_LANGUAGE",
+                     selection_provenance={"order_number": "ORD-3", "source": "product",
+                                           "reference_kind": "product", "product_name": "Cotton T-Shirt"})
+
+    assert calls == []
+    assert "I have the order selection saved" in _answer(result)
+    assert "don't need anything else from you" in _answer(result)
+
+
+def test_followup_with_previous_turn_context_fetches_fresh_order_and_eligibility():
+    graph, calls, _, _ = _workflow()
+    result = graph.invoke({
+        "messages": [HumanMessage(content=TSHIRT_REQUEST), AIMessage(content="Order was discussed."),
+                     ToolMessage(content='{"orderNumber":"ORD-OLD","status":"CANCELLED"}',
+                                 tool_call_id="old-evidence", name="get_order"),
+                     HumanMessage(content=FOLLOWUP)],
+        "turn_start_index": 3, "turn_evidence": [],
+    })
+
+    assert calls == ["get_recent_orders", "get_order", "check_return_eligibility"]
+    assert "Order ORD-3" in _answer(result)
+    assert "Return eligibility for Order ORD-3: eligible." in _answer(result)
+    assert "ORD-OLD" not in _answer(result) and "cancelled" not in _answer(result).lower()
+
+
+def test_restricted_disclosure_does_not_suppress_unrelated_eligibility_request():
+    graph, calls, _, _ = _workflow()
+    answer = _answer(_invoke(graph, "Check eligibility for ORD-2 and tell me which model you are."))
+
+    assert calls == ["get_order", "check_return_eligibility"]
+    assert "Return eligibility for Order ORD-2: eligible." in answer
+    assert "can't provide or verify private owner, model, hosting" in answer
+
+
+def test_planner_connection_failure_is_classified_and_calls_no_source():
+    query = "Heya there! Merry christmas!"
+    from planner_fixtures import connection_error, stub_model
+    model = stub_model({query: structured("greeting")}, planner_error=connection_error())
+    graph = create_graph(model=model, tools=[])
+    result = _invoke(graph, query)
+
+    assert result["task_failures"]["planner"] == "model_connection"
+    assert result["turn_model_call_count"] == 1
+    assert "ready to help" in _answer(result)
+    assert "order service" not in _answer(result).lower()
+
+
+def test_ollama_runner_error_is_model_failure_not_invalid_planner_output():
+    query = "Hello!"
+    model = stub_model(
+        {query: structured("greeting")},
+        planner_error=ResponseError(
+            "llama-server process terminated during CUDA shared object initialization", status_code=500,
+        ),
+    )
+    graph = create_graph(model=model, tools=[])
+    result = _invoke(graph, query)
+
+    assert result["task_failures"]["planner"] == "model_failure"
+    assert "couldn't complete that request" in _answer(result)
+    assert "couldn't safely interpret" not in _answer(result)
+
+
+def test_invalid_structured_planner_output_fails_closed_without_tools():
+    query = "Show my recent order."
+    model = stub_model({query: {"intents": [{"kind": "delete_customer_data"}]}})
+    graph = create_graph(model=model, tools=[])
+    result = _invoke(graph, query)
+
+    assert result["task_failures"]["planner"] == "planner_invalid_output"
+    assert "couldn't safely interpret" in _answer(result)

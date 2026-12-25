@@ -23,7 +23,7 @@ export const api = {
   requestReturn: (orderNumber: string, reason: string, description: string) => request<ReturnRequest>(`/orders/${encodeURIComponent(orderNumber)}/returns`, { method: 'POST', body: JSON.stringify({ reason, description: description || null }) }),
   returnStatus: (id: number, status: string) => request<ReturnRequest>(`/returns/${id}/status`, { method: 'PATCH', body: JSON.stringify({ status }) }),
   refundStatus: (id: number, status: string) => request<Refund>(`/refunds/${id}/status`, { method: 'PATCH', body: JSON.stringify({ status }) }),
-  agentChat: async (body: { threadId?: string; message: string; selectedOrderNumber?: string | null }) => {
+  agentChat: async (body: { threadId?: string; message: string; selectedOrderNumber?: string | null; selectedOrderSource?: 'UI' | 'NATURAL_LANGUAGE' }) => {
     const response = await fetch('/agent/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
     if (!response.ok) {
       let error = `Agent request failed (${response.status}).`

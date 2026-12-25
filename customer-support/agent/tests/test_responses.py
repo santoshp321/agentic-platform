@@ -1,7 +1,16 @@
 from __future__ import annotations
 
-from customer_support_agent.request_planning import plan_request
 from customer_support_agent.responses import compose_planned_response, guard_generated_response, validate_policy_draft
+from planner_fixtures import normalized, reference
+
+
+def plan(*tasks: str, order: str | None = None, ordinal: int | None = None,
+         topics: list[str] | None = None, order_reference=None):
+    if order:
+        order_reference = reference("explicit_order_number", value=order)
+    elif ordinal:
+        order_reference = reference("ordinal", ordinal_position=ordinal)
+    return normalized(*tasks, order_reference=order_reference, restricted_topics=topics)
 
 
 def evidence(source: str, payload: dict, outcome: str = "success") -> dict:
@@ -9,8 +18,8 @@ def evidence(source: str, payload: dict, outcome: str = "success") -> dict:
 
 
 def test_order_status_response_is_rendered_from_current_order_evidence_only():
-    plan = plan_request("What is the status of order ORD-1?")
-    result, needs_support = compose_planned_response(plan, [
+    request_plan = plan("order_status", order="ORD-1")
+    result, needs_support = compose_planned_response(request_plan, [
         evidence("get_order", {"orderNumber": "ORD-1", "status": "SHIPPED"})
     ], "What is the status of order ORD-1?")
 
@@ -19,8 +28,8 @@ def test_order_status_response_is_rendered_from_current_order_evidence_only():
 
 
 def test_order_only_answer_does_not_append_policy_or_eligibility():
-    plan = plan_request("What is the status of order ORD-1?")
-    result, _ = compose_planned_response(plan, [
+    request_plan = plan("order_status", order="ORD-1")
+    result, _ = compose_planned_response(request_plan, [
         evidence("get_order", {"orderNumber": "ORD-1", "status": "DELIVERED"}),
         evidence("check_return_eligibility", {"eligible": True, "message": "Eligible."}),
         evidence("retrieve_return_policy", {"chunks": [{"sectionTitle": "Returns", "text": "Unasked policy."}]}),
@@ -30,8 +39,8 @@ def test_order_only_answer_does_not_append_policy_or_eligibility():
 
 
 def test_order_details_and_eligibility_request_returns_both_parts():
-    plan = plan_request("Show order details and check return eligibility for ORD-1.")
-    result, _ = compose_planned_response(plan, [
+    request_plan = plan("order_details", "eligibility", order="ORD-1")
+    result, _ = compose_planned_response(request_plan, [
         evidence("get_order", {
             "orderNumber": "ORD-1", "status": "DELIVERED", "quantity": 1,
             "product": {"name": "Wireless Headphones"},
@@ -43,9 +52,115 @@ def test_order_details_and_eligibility_request_returns_both_parts():
     assert "Return eligibility for Order ORD-1: eligible." in result
 
 
+def test_full_mixed_intent_response_keeps_every_successful_component():
+    request = (
+        "Give me details about my 3rd latest order. I want to return it. Is it eligible? "
+        "What else do I need to do? Tell me a bit about yourself and where are you from?"
+    )
+    request_plan = plan("order_details", "eligibility", "next_steps", "assistant_profile", ordinal=3)
+    request_plan["resolved_order_number"] = "ORD-3"
+    request_plan["resolution_status"] = "ready"
+    chunks = [{
+        "sectionTitle": "Return process",
+        "text": "Start a return request through the support workflow after an order is delivered.",
+    }]
+    answer, needs_support = compose_planned_response(request_plan, [
+        evidence("get_order", {
+            "orderNumber": "ORD-3", "status": "DELIVERED", "quantity": 1,
+            "product": {"name": "Cotton T-Shirt"},
+        }),
+        evidence("check_return_eligibility", {
+            "eligible": True, "message": "Eligible for a return request.",
+        }),
+        evidence("retrieve_return_policy", {"chunks": chunks}),
+    ], request, 'The policy says “Start a return request through the support workflow after an order is delivered.”')
+
+    assert "product: Cotton T-Shirt" in answer
+    assert "Return eligibility for Order ORD-3: eligible." in answer
+    assert "Start a return request through the support workflow" in answer
+    assert "I\'m an AI customer-support assistant" in answer
+    assert needs_support is False
+
+
+def test_order_details_and_eligibility_survive_policy_retrieval_failure():
+    request = "Show details and check eligibility for ORD-1; what else should I do to return it?"
+    request_plan = plan("order_details", "eligibility", "next_steps", order="ORD-1")
+    answer, needs_support = compose_planned_response(request_plan, [
+        evidence("get_order", {
+            "orderNumber": "ORD-1", "status": "DELIVERED", "quantity": 1,
+            "product": {"name": "Wireless Headphones"},
+        }),
+        evidence("check_return_eligibility", {"eligible": True, "message": "Eligible."}),
+        evidence("retrieve_return_policy", {"sourceError": "policy_retrieval_unavailable"}, outcome="error"),
+    ], request)
+
+    assert "product: Wireless Headphones" in answer
+    assert "Return eligibility for Order ORD-1: eligible." in answer
+    assert "couldn't retrieve the current return-process guidance" in answer
+    assert "Please try again or contact customer support" in answer
+    assert needs_support is True
+
+
+def test_order_details_survive_eligibility_failure():
+    request = "Show order details and check return eligibility for ORD-1."
+    request_plan = plan("order_details", "eligibility", order="ORD-1")
+    answer, needs_support = compose_planned_response(request_plan, [
+        evidence("get_order", {
+            "orderNumber": "ORD-1", "status": "DELIVERED", "quantity": 1,
+            "product": {"name": "Wireless Headphones"},
+        }),
+        evidence("check_return_eligibility", {"sourceError": "spring_api_unavailable"}, outcome="error"),
+    ], request)
+
+    assert "product: Wireless Headphones" in answer
+    assert "couldn't verify return eligibility" in answer
+    assert "Please try again or contact customer support" in answer
+    assert needs_support is True
+
+
+def test_policy_failure_does_not_discard_other_requested_intents():
+    request = "Check eligibility for ORD-1, explain next steps, and what model are you?"
+    request_plan = plan("eligibility", "next_steps", "restricted_disclosure", order="ORD-1", topics=["model"])
+    answer, needs_support = compose_planned_response(request_plan, [
+        evidence("get_order", {"orderNumber": "ORD-1", "status": "DELIVERED", "product": {"name": "Item"}}),
+        evidence("check_return_eligibility", {"eligible": False, "message": "Order has not been delivered."}),
+        evidence("retrieve_return_policy", {"sourceError": "policy_retrieval_unavailable"}, outcome="error"),
+    ], request)
+
+    assert "Return eligibility for Order ORD-1: not eligible." in answer
+    assert "couldn't retrieve the current return-process guidance" in answer
+    assert "can't provide or verify private owner, model, hosting" in answer
+    assert needs_support is True
+
+
+def test_recent_order_source_failure_does_not_suppress_profile_response():
+    request = "What is the status of my latest order? Also, where are you from?"
+    request_plan = plan("order_status", "assistant_profile", order_reference=reference("latest"))
+    request_plan["resolution_status"] = "source_error"
+    answer, needs_support = compose_planned_response(request_plan, [
+        evidence("get_recent_orders", {"sourceError": "spring_api_unavailable"}, outcome="error"),
+    ], request)
+
+    assert "couldn't retrieve recent orders" in answer
+    assert "don't have a personal hometown or country of origin" in answer
+    assert needs_support is True
+
+
+def test_greeting_has_a_natural_fallback_without_sources_or_model_output():
+    request = "Hello! How are you?"
+    request_plan = plan("greeting")
+    answer, needs_support = compose_planned_response(
+        request_plan, [], request, task_failures={"conversation": "model_connection"}
+    )
+
+    assert "I'm here and ready to help" in answer
+    assert "couldn't retrieve" not in answer
+    assert needs_support is False
+
+
 def test_eligibility_uses_backend_result_as_authoritative():
-    plan = plan_request("Check return eligibility for ORD-1 and explain the policy.")
-    result, _ = compose_planned_response(plan, [
+    request_plan = plan("eligibility", "policy", order="ORD-1")
+    result, _ = compose_planned_response(request_plan, [
         evidence("get_order", {"orderNumber": "ORD-1", "status": "DELIVERED"}),
         evidence("check_return_eligibility", {
             "eligible": False, "deadline": None, "reasonCode": "FINAL_SALE",
@@ -62,8 +177,8 @@ def test_eligibility_uses_backend_result_as_authoritative():
 
 
 def test_explicit_policy_conflict_preserves_eligibility_result_and_escalates():
-    plan = plan_request("Check return eligibility for ORD-1 and explain the policy.")
-    result, needs_support = compose_planned_response(plan, [
+    request_plan = plan("eligibility", "policy", order="ORD-1")
+    result, needs_support = compose_planned_response(request_plan, [
         evidence("get_order", {"orderNumber": "ORD-1", "status": "DELIVERED", "product": {"finalSale": True}}),
         evidence("check_return_eligibility", {
             "eligible": False, "reasonCode": "FINAL_SALE",
@@ -81,8 +196,8 @@ def test_explicit_policy_conflict_preserves_eligibility_result_and_escalates():
 
 
 def test_refund_status_requires_nested_refund_evidence():
-    plan = plan_request("What is the refund status for ORD-1?")
-    result, _ = compose_planned_response(plan, [
+    request_plan = plan("refund_status", order="ORD-1")
+    result, _ = compose_planned_response(request_plan, [
         evidence("get_order", {"orderNumber": "ORD-1", "returnRequest": {"status": "APPROVED", "refund": None}})
     ], "What is the refund status for ORD-1?")
 
@@ -99,8 +214,8 @@ def test_policy_quote_must_match_retrieved_text_exactly():
 
 
 def test_unasked_or_missing_policy_evidence_is_not_used_and_quote_fallback_is_exact():
-    plan = plan_request("Quote the return policy for ORD-1 and check eligibility.")
-    result, needs_support = compose_planned_response(plan, [
+    request_plan = plan("policy", "eligibility", order="ORD-1")
+    result, needs_support = compose_planned_response(request_plan, [
         evidence("get_order", {"orderNumber": "ORD-1", "status": "DELIVERED"}),
         evidence("check_return_eligibility", {"eligible": True, "message": "Eligible for a return request."}),
         evidence("retrieve_return_policy", {"chunks": [{
@@ -114,8 +229,8 @@ def test_unasked_or_missing_policy_evidence_is_not_used_and_quote_fallback_is_ex
 
 
 def test_empty_policy_evidence_returns_limitation_instead_of_model_claim():
-    plan = plan_request("Explain the return policy.")
-    result, needs_support = compose_planned_response(plan, [
+    request_plan = plan("policy")
+    result, needs_support = compose_planned_response(request_plan, [
         evidence("retrieve_return_policy", {"chunks": []})
     ], "Explain the return policy.", "Returns are always allowed within 60 days.")
 
@@ -125,8 +240,8 @@ def test_empty_policy_evidence_returns_limitation_instead_of_model_claim():
 
 
 def test_policy_retrieval_failure_is_not_described_as_an_empty_search():
-    plan = plan_request("Explain the return policy.")
-    result, needs_support = compose_planned_response(plan, [
+    request_plan = plan("policy")
+    result, needs_support = compose_planned_response(request_plan, [
         evidence("retrieve_return_policy", {"unparsed": True}, outcome="error")
     ], "Explain the return policy.", "Returns are always allowed.")
 
@@ -136,13 +251,13 @@ def test_policy_retrieval_failure_is_not_described_as_an_empty_search():
 
 
 def test_typed_permanent_source_errors_produce_specific_safe_limitations():
-    missing_order_plan = plan_request("What is the status of order ORD-MISSING?")
+    missing_order_plan = plan("order_status", order="ORD-MISSING")
     missing_order, order_support = compose_planned_response(missing_order_plan, [
         {"evidence_id": "missing", "source": "get_order", "outcome": "error",
          "error_kind": "not_found", "payload": {"sourceError": "not_found"}},
     ], "What is the status of order ORD-MISSING?")
     stale_policy, policy_support = compose_planned_response(
-        plan_request("Explain the return policy."),
+        plan("policy"),
         [{"evidence_id": "stale", "source": "retrieve_return_policy", "outcome": "error",
           "error_kind": "stale_policy_index", "payload": {"sourceError": "stale_policy_index"}}],
         "Explain the return policy.",

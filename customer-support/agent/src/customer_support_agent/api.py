@@ -13,7 +13,13 @@ from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langgraph.checkpoint.sqlite import SqliteSaver
 from pydantic import BaseModel, ConfigDict, Field
 
-from customer_support_agent.graph import create_graph, natural_order_candidate, parse_policy_citations
+from customer_support_agent.graph import (
+    collect_current_turn_evidence,
+    create_graph,
+    natural_order_candidate,
+    parse_policy_citations,
+)
+from customer_support_agent.responses import compose_planned_response
 from customer_support_agent.settings import AGENT_CHECKPOINT_PATH, OLLAMA_CHAT_MODEL
 from customer_support_agent.telemetry import (
     DEFAULT_SERVICE_NAME,
@@ -73,6 +79,7 @@ class ChatRequest(BaseModel):
     thread_id: UUID | None = Field(default=None, alias="threadId")
     message: str = Field(min_length=1, max_length=8000)
     selected_order_number: str | None = Field(default=None, alias="selectedOrderNumber", max_length=100)
+    selected_order_source: Literal["UI", "NATURAL_LANGUAGE"] | None = Field(default=None, alias="selectedOrderSource")
 
 
 class ChatResponse(BaseModel):
@@ -122,56 +129,29 @@ def create_app(graph=None, checkpoint_path=AGENT_CHECKPOINT_PATH) -> FastAPI:
         pending = old_values.get("pending_order_candidates") or []
         selected = old_values.get("selected_order_number")
         source = old_values.get("selected_order_source")
+        selection_provenance = old_values.get("selection_provenance")
 
         if pending:
             incoming = request.selected_order_number
             if incoming is None:
                 incoming = natural_order_candidate(request.message, pending)
             candidate_numbers = {item.get("orderNumber") for item in pending}
-            if incoming not in candidate_numbers:
-                answer = "Please choose one of the orders listed above by its order number."
-                safe_input = {
-                    "messageProvided": bool(request.message.strip()),
-                    "messageLength": len(request.message),
-                    "selectedOrderContextProvided": request.selected_order_number is not None,
-                    "selectedOrderSource": "UI" if request.selected_order_number else None,
-                    "pendingClarification": True,
-                    **development_text_field("redactedUserMessage", request.message),
-                }
-                with safe_observation(
-                    getattr(app.state, "langfuse_client", None),
-                    name=CHAT_TRACE_NAME,
-                    as_type="agent",
-                    input=safe_input,
-                    metadata={
-                        "serviceName": os.environ.get("OTEL_SERVICE_NAME", DEFAULT_SERVICE_NAME),
-                        "chatModel": OLLAMA_CHAT_MODEL,
-                    },
-                ) as root_observation:
-                    with safe_session_context(str(thread_id)):
-                        safe_update_observation(root_observation, output={
-                            "answerProduced": True,
-                            "selectedOrderContextUsed": bool(selected),
-                            "selectedOrderSource": source,
-                            "workflowOutcome": "awaiting_valid_order_selection",
-                            "graphExecuted": False,
-                            "modelCallCount": 0,
-                            "toolRequestCount": 0,
-                            "toolRequests": [],
-                            "toolExecutionCount": 0,
-                            "toolExecutions": [],
-                            "citationCount": 0,
-                            "needsHumanSupport": False,
-                            **development_text_field("redactedAssistantAnswer", answer),
-                        })
-                return ChatResponse(threadId=thread_id, answer=answer,
-                                    selectedOrderNumber=selected, selectedOrderSource=source,
-                                    pendingOrderSelection=pending, citations=[], needsHumanSupport=False)
-            selected, source = incoming, "UI" if request.selected_order_number else "NATURAL_LANGUAGE"
-            pending = []
+            if incoming in candidate_numbers:
+                selected = incoming
+                source = request.selected_order_source or ("UI" if request.selected_order_number else "NATURAL_LANGUAGE")
+                if selected != old_values.get("selected_order_number") or source != old_values.get("selected_order_source"):
+                    selection_provenance = None
+                pending = []
+            else:
+                # Keep the unresolved candidate set, but still send every message through the planner.
+                selected, source, selection_provenance = None, None, None
         elif "selected_order_number" in request.model_fields_set:
-            selected, source = request.selected_order_number, "UI" if request.selected_order_number else None
+            selected = request.selected_order_number
+            source = (request.selected_order_source or "UI") if selected else None
+            if selected != old_values.get("selected_order_number") or source != old_values.get("selected_order_source"):
+                selection_provenance = None
 
+        root_observation = None
         try:
             callbacks = []
             handler = getattr(app.state, "langfuse_handler", None)
@@ -203,7 +183,9 @@ def create_app(graph=None, checkpoint_path=AGENT_CHECKPOINT_PATH) -> FastAPI:
                          "turn_model_call_count": 0,
                          "request_plan": None,
                          "turn_evidence": [],
+                         "task_failures": {},
                          "selected_order_number": selected, "selected_order_source": source,
+                         "selection_provenance": selection_provenance,
                          "pending_order_candidates": pending, "needs_human_support": False},
                         config={
                             **config,
@@ -216,34 +198,64 @@ def create_app(graph=None, checkpoint_path=AGENT_CHECKPOINT_PATH) -> FastAPI:
                 turn_messages = all_messages[prior_message_count:]
                 selected = result.get("selected_order_number", selected)
                 source = result.get("selected_order_source", source)
+                selection_provenance = result.get("selection_provenance", selection_provenance)
                 pending = result.get("pending_order_candidates", pending) or []
                 tool_requests = summarize_tool_requests(turn_messages)
                 tool_executions = summarize_tool_executions(turn_messages)
                 has_tool_error = any(call["outcome"] == "error" for call in tool_executions)
                 needs_human_support = bool(result.get("needs_human_support", False))
+                failure_categories = _failure_categories(
+                    turn_messages, result.get("task_failures", {})
+                )
+                if "planner_invalid_output" in failure_categories:
+                    workflow_outcome = "planner_output_rejected"
+                elif "internal_workflow" in failure_categories:
+                    workflow_outcome = "internal_workflow_failure"
+                elif failure_categories.intersection({"model_connection", "model_failure"}):
+                    workflow_outcome = "completed_with_model_error"
+                elif needs_human_support:
+                    workflow_outcome = "human_support_required"
+                elif has_tool_error:
+                    workflow_outcome = "completed_with_tool_error"
+                else:
+                    workflow_outcome = "completed"
                 final_message = all_messages[-1] if all_messages else None
                 assistant_answer = str(final_message.content) if isinstance(final_message, AIMessage) else None
                 safe_update_observation(root_observation, output={
                     "answerProduced": bool(all_messages and isinstance(all_messages[-1], AIMessage)),
                     "selectedOrderContextUsed": bool(selected),
                     "selectedOrderSource": source,
-                    "workflowOutcome": "human_support_required" if needs_human_support
-                    else "completed_with_tool_error" if has_tool_error
-                    else "completed",
+                    "workflowOutcome": workflow_outcome,
                     "graphExecuted": True,
                     "modelCallCount": int(result.get("turn_model_call_count", 0)),
                     "toolRequestCount": len(tool_requests),
                     "toolRequests": tool_requests,
                     "toolExecutionCount": len(tool_executions),
                     "toolExecutions": tool_executions,
+                    "failureCategories": sorted(failure_categories),
                     "citationCount": len(parse_policy_citations(turn_messages)),
                     "needsHumanSupport": needs_human_support,
                     **development_text_field("redactedAssistantAnswer", assistant_answer),
                 })
         except Exception:
             logger.exception("Agent graph execution failed for thread %s", thread_id)
+            if root_observation is not None:
+                safe_update_observation(root_observation, output={
+                    "answerProduced": False,
+                    "workflowOutcome": "internal_workflow_failure",
+                    "graphExecuted": True,
+                    "failureCategories": ["internal_workflow"],
+                    "errorType": "InternalWorkflowError",
+                    "needsHumanSupport": True,
+                })
+            recovered = _recover_partial_answer(app.state.graph, config, request.message)
+            if recovered:
+                answer, selected, source, selection_provenance, pending = recovered
+                return ChatResponse(threadId=thread_id, answer=answer,
+                                    selectedOrderNumber=selected, selectedOrderSource=source,
+                                    pendingOrderSelection=pending or None, citations=[], needsHumanSupport=True)
             return ChatResponse(threadId=thread_id,
-                                answer="I couldn't retrieve the information right now. Please try again or contact human customer support.",
+                                answer="The agent workflow encountered an internal error before it could complete your request. Please try again or contact customer support.",
                                 selectedOrderNumber=selected, selectedOrderSource=source,
                                 pendingOrderSelection=pending or None, citations=[], needsHumanSupport=True)
         messages = result.get("messages", [])
@@ -261,6 +273,7 @@ def create_app(graph=None, checkpoint_path=AGENT_CHECKPOINT_PATH) -> FastAPI:
                 "pending_order_candidates": pending,
                 "selected_order_number": selected,
                 "selected_order_source": source,
+                "selection_provenance": selection_provenance,
             })
         citations = parse_policy_citations(turn_messages)
         return ChatResponse(threadId=thread_id, answer=answer, selectedOrderNumber=selected,
@@ -268,6 +281,74 @@ def create_app(graph=None, checkpoint_path=AGENT_CHECKPOINT_PATH) -> FastAPI:
                             citations=citations, needsHumanSupport=bool(result.get("needs_human_support", False)))
 
     return app
+
+
+def _failure_categories(messages: list, task_failures: object) -> set[str]:
+    categories: set[str] = set()
+    if isinstance(task_failures, dict):
+        for value in task_failures.values():
+            if value in {"model_connection", "model_failure"}:
+                categories.add(value)
+            elif value == "spring_api":
+                categories.add("spring_api")
+            elif value == "policy_retrieval":
+                categories.add("policy_retrieval")
+            elif value == "planner_invalid_output":
+                categories.add("planner_invalid_output")
+            elif value == "internal_workflow":
+                categories.add("internal_workflow")
+    for message in messages:
+        if not isinstance(message, ToolMessage):
+            continue
+        failed = getattr(message, "status", None) == "error"
+        if not failed:
+            try:
+                payload = json.loads(message.content)
+                failed = isinstance(payload, dict) and bool(payload.get("sourceError"))
+            except (TypeError, ValueError):
+                failed = False
+        if failed:
+            categories.add("policy_retrieval" if message.name == "retrieve_return_policy" else "spring_api")
+    return categories
+
+
+def _recover_partial_answer(graph, config: dict, request_message: str):
+    """Assemble available current-turn evidence if a later graph node failed."""
+    try:
+        snapshot = graph.get_state(config)
+        state = snapshot.values if snapshot else {}
+        plan = state.get("request_plan")
+        if not isinstance(plan, dict) or not plan.get("requested_tasks"):
+            return None
+        messages = state.get("messages", [])
+        turn_start_index = max(0, state.get("turn_start_index", 0))
+        current_messages = messages[turn_start_index:]
+        if not any(isinstance(message, HumanMessage) and message.content == request_message
+                   for message in current_messages):
+            return None
+        current_evidence = collect_current_turn_evidence({
+            "messages": messages, "turn_start_index": turn_start_index, "turn_evidence": [],
+        })
+        answer, _ = compose_planned_response(
+            plan,
+            current_evidence,
+            request_message,
+            selection_provenance=state.get("selection_provenance"),
+            task_failures={**(state.get("task_failures") or {}), "workflow": "internal_workflow"},
+        )
+        if not answer:
+            return None
+        answer += "\n\nThe agent workflow stopped before every requested task could be completed. Please try again or contact customer support."
+        return (
+            answer,
+            state.get("selected_order_number"),
+            state.get("selected_order_source"),
+            state.get("selection_provenance"),
+            state.get("pending_order_candidates"),
+        )
+    except Exception:
+        logger.exception("Could not assemble partial agent response")
+        return None
 
 
 app = create_app()

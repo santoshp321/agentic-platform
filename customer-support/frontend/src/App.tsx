@@ -101,10 +101,11 @@ export default function App() {
     setChatBusy(true); setChatError('')
     try {
       const selected = explicitSelection ?? selectedOrderContext?.orderNumber
+      const selectedSource = explicitSelection !== undefined ? 'UI' : selectedOrderContext?.source === 'ui' ? 'UI' : 'NATURAL_LANGUAGE'
       const response = await api.agentChat({
         ...(chatThreadId ? { threadId: chatThreadId } : {}),
         message: trimmed,
-        ...(explicitSelection !== undefined ? { selectedOrderNumber: explicitSelection } : selected ? { selectedOrderNumber: selected } : clearSelectedOrderPending ? { selectedOrderNumber: null } : {}),
+        ...(explicitSelection !== undefined ? { selectedOrderNumber: explicitSelection, selectedOrderSource: 'UI' } : selected ? { selectedOrderNumber: selected, selectedOrderSource: selectedSource } : clearSelectedOrderPending ? { selectedOrderNumber: null } : {}),
       })
       setChatThreadId(response.threadId); sessionStorage.setItem('agent-thread-id', response.threadId)
       setChatTurns(previous => [...previous, { question: trimmed, response }])

@@ -220,11 +220,12 @@ Request JSON:
 {
   "threadId": null,
   "message": "Can I return this order?",
-  "selectedOrderNumber": "ORD-DEMO-0001"
+  "selectedOrderNumber": "ORD-DEMO-0001",
+  "selectedOrderSource": "UI"
 }
 ```
 
-`threadId` is optional on the first turn; FastAPI creates a UUID and returns it. Later turns send that ID so LangGraph resumes the SQLite checkpoint. `message` must contain non-whitespace text. `selectedOrderNumber` is optional: a supplied order number is an explicit UI selection and takes precedence over natural-language order identification; `null` explicitly clears the UI selection; omission leaves order resolution to graph state and the message. Both UI-selected and model-identified values populate the same `selected_order_number` field, with a `selected_order_source` value of `UI` or `NATURAL_LANGUAGE`. While resolving a pending candidate-selection clarification, the order number must match a saved candidate; otherwise, retain the clarification and ask the customer to choose from the listed candidates.
+`threadId` is optional on the first turn; FastAPI creates a UUID and returns it. Later turns send that ID so LangGraph resumes the SQLite checkpoint. `message` must contain non-whitespace text. `selectedOrderNumber` is optional: a supplied order number is an explicit UI selection and takes precedence over natural-language order identification; `null` explicitly clears the UI selection; omission leaves order resolution to graph state and the message. `selectedOrderSource` preserves whether carried order context came from the UI or a prior natural-language resolution. The graph also persists typed selection provenance (explicit ID, product match, ordinal, or UI) separately from current-turn tool evidence. Provenance can explain a previous selection but does not support current order facts; those still require fresh API evidence. While resolving a pending candidate-selection clarification, the order number must match a saved candidate; otherwise, retain the clarification and ask the customer to choose from the listed candidates.
 
 Response JSON:
 
