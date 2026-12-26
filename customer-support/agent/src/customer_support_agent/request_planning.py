@@ -32,9 +32,17 @@ class PlannerSchema(BaseModel):
     class OrderReference(BaseModel):
         model_config = ConfigDict(extra="forbid", strict=True)
 
-        kind: ReferenceKind
-        value: str | None = None
-        ordinal_position: int | None = Field(default=None, ge=1, le=100)
+        kind: ReferenceKind = Field(description="Reference type; choose ordinal for second/third/etc. order positions.")
+        value: str | None = Field(
+            default=None,
+            description="Required and non-empty for explicit_order_number and product_name; null or omitted otherwise.",
+        )
+        ordinal_position: int | None = Field(
+            default=None,
+            ge=1,
+            le=100,
+            description="Required as an integer from 1 through 100 when kind is ordinal; null or omitted otherwise.",
+        )
 
         @model_validator(mode="after")
         def validate_reference_fields(self):
@@ -77,7 +85,7 @@ class PlannerSchema(BaseModel):
 Task = Literal[
     "order_details", "order_status", "shipment_status", "eligibility", "refund_status",
     "policy", "next_steps", "greeting", "assistant_profile", "restricted_disclosure",
-    "selection_explanation", "order_context_followup", "conversation",
+    "selection_explanation", "order_context_followup", "conversation", "unsupported_write",
 ]
 InternalReferenceKind = Literal[
     "ui", "context", "explicit", "latest", "ordinal", "product", "unspecified", "explanation",
@@ -86,9 +94,6 @@ ResolutionStatus = Literal[
     "ready", "needs_recent_orders", "needs_explanation_recent_orders", "awaiting_selection",
     "no_match", "no_orders", "position_unavailable", "source_error",
 ]
-TerminalResponse = Literal["write_refusal", "planner_failure"]
-
-
 class SelectionProvenance(TypedDict, total=False):
     """Workflow context explaining how an order reference was resolved."""
 
@@ -120,7 +125,6 @@ class RequestPlan(TypedDict, total=False):
     selection_provenance: SelectionProvenance | None
     restricted_topics: list[str]
     freeform_conversation: bool
-    terminal_response: TerminalResponse
 
 
 BUSINESS_TASKS = {"order_details", "order_status", "shipment_status", "eligibility", "refund_status"}
@@ -139,6 +143,7 @@ INTENT_TO_TASK: dict[str, Task] = {
     "selection_explanation": "selection_explanation",
     "order_context_followup": "order_context_followup",
     "conversation": "conversation",
+    "unsupported_write": "unsupported_write",
 }
 
 
@@ -151,14 +156,6 @@ def plan_request(
     """Validate structured LLM output and map it to permitted application work."""
     parsed = structured_output if isinstance(structured_output, PlannerSchema) else PlannerSchema.model_validate(structured_output)
     tasks = [INTENT_TO_TASK[item.kind] for item in parsed.intents if item.kind in INTENT_TO_TASK]
-    if any(item.kind == "unsupported_write" for item in parsed.intents):
-        return {
-            "requested_tasks": tasks,
-            "requires_order": False,
-            "required_sources": [],
-            "restricted_topics": list(parsed.restricted_topics),
-            "terminal_response": "write_refusal",
-        }
 
     plan: RequestPlan = {
         "requested_tasks": tasks,

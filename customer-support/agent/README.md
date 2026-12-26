@@ -62,6 +62,8 @@ Configuration can be overridden with environment variables:
 | --- | --- | --- |
 | `OLLAMA_HOST` | Ollama SDK local default | Ollama endpoint for chat and embedding models; set to the Windows host IP from WSL |
 | `OLLAMA_CHAT_MODEL` | `deepseek-r1:8b` | Local chat model |
+| `OLLAMA_PLANNER_NUM_PREDICT` | `512` | Maximum tokens for the planner call only; must be a positive integer |
+| `OLLAMA_PLANNER_REASONING` | `false` | Planner thinking mode: `false`, `true`, or `auto` (use the model default). Response-generation calls are not changed |
 | `LANGFUSE_PUBLIC_KEY` | Unset; tracing disabled | Langfuse project public key |
 | `LANGFUSE_SECRET_KEY` | Unset; tracing disabled | Langfuse project secret key; keep local and private |
 | `LANGFUSE_BASE_URL` | `https://us.cloud.langfuse.com` | Approved Langfuse Cloud US endpoint |

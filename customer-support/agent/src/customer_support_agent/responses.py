@@ -278,6 +278,12 @@ def compose_planned_response(
             parts.append("I'm having trouble answering that just now. I can still help with an order or return question.")
             needs_human_support = True
 
+    if "unsupported_write" in tasks:
+        parts.append(
+            "I can't initiate or submit a return, or create, cancel, approve, reject, or change an order, return, or refund. "
+            "I can still help with order details, return eligibility, and return-process guidance."
+        )
+
     return "\n\n".join(part for part in parts if part), needs_human_support
 
 

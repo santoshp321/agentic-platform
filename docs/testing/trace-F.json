@@ -1,0 +1,184 @@
+[
+  {
+    "id": "ba0351705b222c42",
+    "traceId": "d0af6d39d92105f539b3e643bb7464c0",
+    "type": "AGENT",
+    "name": "process-customer-support-chat (ba035170)",
+    "startTime": "2026-12-25T23:15:57.532Z",
+    "endTime": "2026-12-25T23:16:30.065Z",
+    "depth": 0,
+    "input": "{\"messageProvided\": true, \"messageLength\": 24, \"selectedOrderContextProvided\": false, \"selectedOrderSource\": null, \"pendingClarification\": false, \"redactedUserMessage\": \"what is my second order?\"}",
+    "output": "{\"answerProduced\": true, \"selectedOrderContextUsed\": false, \"selectedOrderSource\": null, \"workflowOutcome\": \"planner_output_rejected\", \"graphExecuted\": true, \"modelCallCount\": 1, \"plannerDiagnostics\": {\"planner_client_ms\": 33111.4, \"ollama_total_duration_ms\": 32455.3, \"ollama_load_duration_ms\": 3.2, \"ollama_prompt_eval_duration_ms\": 202.7, \"ollama_eval_duration_ms\": 32215.6, \"prompt_tokens\": 403, \"generated_tokens\": 512, \"generation_tokens_per_second\": 15.89, \"done_reason\": \"length\", \"planner_wall_start_utc\": \"2026-12-25T23:15:57.536Z\", \"planner_wall_end_utc\": \"2026-12-25T23:16:30.043Z\", \"planner_wall_ms\": 32507.6, \"planner_monotonic_ms\": 33111.4, \"planner_num_predict\": 512, \"planner_reasoning\": false, \"structured_parse_error\": true, \"planner_failure_stage\": \"structured_output_parse\", \"planner_raw_message_type\": \"AIMessage\", \"planner_raw_content_type\": \"str\", \"planner_raw_content_chars\": 0, \"planner_think_open_count\": 0, \"planner_think_close_count\": 0, \"planner_think_text_chars\": 0, \"planner_visible_content_chars\": 0, \"planner_visible_starts_with_object\": false, \"planner_visible_ends_with_object\": false, \"planner_visible_has_markdown_fence\": false, \"planner_parse_error_type\": \"OutputParserException\", \"planner_parse_cause_type\": \"JSONDecodeError\", \"planner_parse_error_reason\": \"Expecting value\", \"planner_parse_error_position\": 0}, \"toolRequestCount\": 0, \"toolRequests\": [], \"toolExecutionCount\": 0, \"toolExecutions\": [], \"failureCategories\": [\"planner_invalid_output\"], \"citationCount\": 0, \"needsHumanSupport\": true, \"redactedAssistantAnswer\": \"I couldn't safely interpret that request. Please rephrase it and try again, or contact customer support if the issue continues.\"}",
+    "metadata": "{\"serviceName\":\"customer-support-agent\",\"chatModel\":\"deepseek-r1:8b\",\"resourceAttributes\":{\"telemetry.sdk.language\":\"python\",\"telemetry.sdk.name\":\"opentelemetry\",\"telemetry.sdk.version\":\"1.46.2\",\"service.instance.id\":\"12da481a-8af8-4364-9357-a6210da5c6bd\",\"service.name\":\"customer-support-agent\",\"langfuse.environment\":\"development\",\"langfuse.release\":\"0.1.0\"},\"scope\":{\"name\":\"langfuse-sdk\",\"version\":\"5.3.0\",\"attributes\":{\"public_key\":\"pk-lf-45a046a8-472c-456e-9ca3-cc703a4fa74d\"}}}"
+  },
+  {
+    "id": "072132e2a6653cae",
+    "traceId": "d0af6d39d92105f539b3e643bb7464c0",
+    "type": "CHAIN",
+    "name": "langgraph-workflow (072132e2)",
+    "startTime": "2026-12-25T23:15:57.533Z",
+    "endTime": "2026-12-25T23:16:30.065Z",
+    "depth": 1,
+    "metadata": "{\"resourceAttributes\":{\"telemetry.sdk.language\":\"python\",\"telemetry.sdk.name\":\"opentelemetry\",\"telemetry.sdk.version\":\"1.46.2\",\"service.instance.id\":\"12da481a-8af8-4364-9357-a6210da5c6bd\",\"service.name\":\"customer-support-agent\",\"langfuse.environment\":\"development\",\"langfuse.release\":\"0.1.0\"},\"scope\":{\"name\":\"langfuse-sdk\",\"version\":\"5.3.0\",\"attributes\":{\"public_key\":\"pk-lf-45a046a8-472c-456e-9ca3-cc703a4fa74d\"}}}"
+  },
+  {
+    "id": "b5f4ed9652edc532",
+    "traceId": "d0af6d39d92105f539b3e643bb7464c0",
+    "type": "CHAIN",
+    "name": "plan_request (b5f4ed96)",
+    "startTime": "2026-12-25T23:15:57.535Z",
+    "endTime": "2026-12-25T23:16:30.044Z",
+    "depth": 2,
+    "metadata": "{\"resourceAttributes\":{\"telemetry.sdk.language\":\"python\",\"telemetry.sdk.name\":\"opentelemetry\",\"telemetry.sdk.version\":\"1.46.2\",\"service.instance.id\":\"12da481a-8af8-4364-9357-a6210da5c6bd\",\"service.name\":\"customer-support-agent\",\"langfuse.environment\":\"development\",\"langfuse.release\":\"0.1.0\"},\"scope\":{\"name\":\"langfuse-sdk\",\"version\":\"5.3.0\",\"attributes\":{\"public_key\":\"pk-lf-45a046a8-472c-456e-9ca3-cc703a4fa74d\"}}}"
+  },
+  {
+    "id": "949a8b0cb54a22da",
+    "traceId": "d0af6d39d92105f539b3e643bb7464c0",
+    "type": "CHAIN",
+    "name": "RunnableSequence (949a8b0c)",
+    "startTime": "2026-12-25T23:15:57.536Z",
+    "endTime": "2026-12-25T23:16:30.043Z",
+    "depth": 3,
+    "metadata": "{\"resourceAttributes\":{\"telemetry.sdk.language\":\"python\",\"telemetry.sdk.name\":\"opentelemetry\",\"telemetry.sdk.version\":\"1.46.2\",\"service.instance.id\":\"12da481a-8af8-4364-9357-a6210da5c6bd\",\"service.name\":\"customer-support-agent\",\"langfuse.environment\":\"development\",\"langfuse.release\":\"0.1.0\"},\"scope\":{\"name\":\"langfuse-sdk\",\"version\":\"5.3.0\",\"attributes\":{\"public_key\":\"pk-lf-45a046a8-472c-456e-9ca3-cc703a4fa74d\"}}}"
+  },
+  {
+    "id": "aea338942c05c827",
+    "traceId": "d0af6d39d92105f539b3e643bb7464c0",
+    "type": "CHAIN",
+    "name": "RunnableParallel<raw> (aea33894)",
+    "startTime": "2026-12-25T23:15:57.536Z",
+    "endTime": "2026-12-25T23:16:30.037Z",
+    "depth": 4,
+    "metadata": "{\"resourceAttributes\":{\"telemetry.sdk.language\":\"python\",\"telemetry.sdk.name\":\"opentelemetry\",\"telemetry.sdk.version\":\"1.46.2\",\"service.instance.id\":\"12da481a-8af8-4364-9357-a6210da5c6bd\",\"service.name\":\"customer-support-agent\",\"langfuse.environment\":\"development\",\"langfuse.release\":\"0.1.0\"},\"scope\":{\"name\":\"langfuse-sdk\",\"version\":\"5.3.0\",\"attributes\":{\"public_key\":\"pk-lf-45a046a8-472c-456e-9ca3-cc703a4fa74d\"}}}"
+  },
+  {
+    "id": "25956b29d35bb8c8",
+    "traceId": "d0af6d39d92105f539b3e643bb7464c0",
+    "type": "GENERATION",
+    "name": "ChatOllama (25956b29)",
+    "startTime": "2026-12-25T23:15:57.538Z",
+    "endTime": "2026-12-25T23:16:30.037Z",
+    "depth": 5,
+    "metadata": "{\"resourceAttributes\":{\"telemetry.sdk.language\":\"python\",\"telemetry.sdk.name\":\"opentelemetry\",\"telemetry.sdk.version\":\"1.46.2\",\"service.instance.id\":\"12da481a-8af8-4364-9357-a6210da5c6bd\",\"service.name\":\"customer-support-agent\",\"langfuse.environment\":\"development\",\"langfuse.release\":\"0.1.0\"},\"scope\":{\"name\":\"langfuse-sdk\",\"version\":\"5.3.0\",\"attributes\":{\"public_key\":\"pk-lf-45a046a8-472c-456e-9ca3-cc703a4fa74d\"}}}"
+  },
+  {
+    "id": "03c59361b7369e29",
+    "traceId": "d0af6d39d92105f539b3e643bb7464c0",
+    "type": "CHAIN",
+    "name": "RunnableWithFallbacks (03c59361)",
+    "startTime": "2026-12-25T23:16:30.038Z",
+    "endTime": "2026-12-25T23:16:30.043Z",
+    "depth": 4,
+    "metadata": "{\"resourceAttributes\":{\"telemetry.sdk.language\":\"python\",\"telemetry.sdk.name\":\"opentelemetry\",\"telemetry.sdk.version\":\"1.46.2\",\"service.instance.id\":\"12da481a-8af8-4364-9357-a6210da5c6bd\",\"service.name\":\"customer-support-agent\",\"langfuse.environment\":\"development\",\"langfuse.release\":\"0.1.0\"},\"scope\":{\"name\":\"langfuse-sdk\",\"version\":\"5.3.0\",\"attributes\":{\"public_key\":\"pk-lf-45a046a8-472c-456e-9ca3-cc703a4fa74d\"}}}"
+  },
+  {
+    "id": "2118f922d226150f",
+    "traceId": "d0af6d39d92105f539b3e643bb7464c0",
+    "type": "CHAIN",
+    "name": "RunnableAssign<parsed,parsing_error> (2118f922)",
+    "startTime": "2026-12-25T23:16:30.038Z",
+    "endTime": "2026-12-25T23:16:30.042Z",
+    "depth": 4,
+    "metadata": "{\"resourceAttributes\":{\"telemetry.sdk.language\":\"python\",\"telemetry.sdk.name\":\"opentelemetry\",\"telemetry.sdk.version\":\"1.46.2\",\"service.instance.id\":\"12da481a-8af8-4364-9357-a6210da5c6bd\",\"service.name\":\"customer-support-agent\",\"langfuse.environment\":\"development\",\"langfuse.release\":\"0.1.0\"},\"scope\":{\"name\":\"langfuse-sdk\",\"version\":\"5.3.0\",\"attributes\":{\"public_key\":\"pk-lf-45a046a8-472c-456e-9ca3-cc703a4fa74d\"}}}"
+  },
+  {
+    "id": "7ea8be1bebdfe369",
+    "traceId": "d0af6d39d92105f539b3e643bb7464c0",
+    "type": "CHAIN",
+    "name": "RunnableParallel<parsed,parsing_error> (7ea8be1b)",
+    "startTime": "2026-12-25T23:16:30.038Z",
+    "endTime": "2026-12-25T23:16:30.042Z",
+    "depth": 5,
+    "metadata": "{\"resourceAttributes\":{\"telemetry.sdk.language\":\"python\",\"telemetry.sdk.name\":\"opentelemetry\",\"telemetry.sdk.version\":\"1.46.2\",\"service.instance.id\":\"12da481a-8af8-4364-9357-a6210da5c6bd\",\"service.name\":\"customer-support-agent\",\"langfuse.environment\":\"development\",\"langfuse.release\":\"0.1.0\"},\"scope\":{\"name\":\"langfuse-sdk\",\"version\":\"5.3.0\",\"attributes\":{\"public_key\":\"pk-lf-45a046a8-472c-456e-9ca3-cc703a4fa74d\"}}}"
+  },
+  {
+    "id": "10e27d646c50436b",
+    "traceId": "d0af6d39d92105f539b3e643bb7464c0",
+    "type": "CHAIN",
+    "name": "RunnableSequence (10e27d64)",
+    "startTime": "2026-12-25T23:16:30.039Z",
+    "endTime": "2026-12-25T23:16:30.041Z",
+    "depth": 6,
+    "metadata": "{\"resourceAttributes\":{\"telemetry.sdk.language\":\"python\",\"telemetry.sdk.name\":\"opentelemetry\",\"telemetry.sdk.version\":\"1.46.2\",\"service.instance.id\":\"12da481a-8af8-4364-9357-a6210da5c6bd\",\"service.name\":\"customer-support-agent\",\"langfuse.environment\":\"development\",\"langfuse.release\":\"0.1.0\"},\"scope\":{\"name\":\"langfuse-sdk\",\"version\":\"5.3.0\",\"attributes\":{\"public_key\":\"pk-lf-45a046a8-472c-456e-9ca3-cc703a4fa74d\"}}}"
+  },
+  {
+    "id": "bb425d31c2b7eda1",
+    "traceId": "d0af6d39d92105f539b3e643bb7464c0",
+    "type": "CHAIN",
+    "name": "RunnableLambda (bb425d31)",
+    "startTime": "2026-12-25T23:16:30.039Z",
+    "endTime": "2026-12-25T23:16:30.040Z",
+    "depth": 7,
+    "metadata": "{\"resourceAttributes\":{\"telemetry.sdk.language\":\"python\",\"telemetry.sdk.name\":\"opentelemetry\",\"telemetry.sdk.version\":\"1.46.2\",\"service.instance.id\":\"12da481a-8af8-4364-9357-a6210da5c6bd\",\"service.name\":\"customer-support-agent\",\"langfuse.environment\":\"development\",\"langfuse.release\":\"0.1.0\"},\"scope\":{\"name\":\"langfuse-sdk\",\"version\":\"5.3.0\",\"attributes\":{\"public_key\":\"pk-lf-45a046a8-472c-456e-9ca3-cc703a4fa74d\"}}}"
+  },
+  {
+    "id": "3f0f8fd0afe3087c",
+    "traceId": "d0af6d39d92105f539b3e643bb7464c0",
+    "type": "CHAIN",
+    "name": "PydanticOutputParser (3f0f8fd0)",
+    "startTime": "2026-12-25T23:16:30.040Z",
+    "endTime": "2026-12-25T23:16:30.041Z",
+    "depth": 7,
+    "metadata": "{\"resourceAttributes\":{\"telemetry.sdk.language\":\"python\",\"telemetry.sdk.name\":\"opentelemetry\",\"telemetry.sdk.version\":\"1.46.2\",\"service.instance.id\":\"12da481a-8af8-4364-9357-a6210da5c6bd\",\"service.name\":\"customer-support-agent\",\"langfuse.environment\":\"development\",\"langfuse.release\":\"0.1.0\"},\"scope\":{\"name\":\"langfuse-sdk\",\"version\":\"5.3.0\",\"attributes\":{\"public_key\":\"pk-lf-45a046a8-472c-456e-9ca3-cc703a4fa74d\"}}}"
+  },
+  {
+    "id": "268deca98659538a",
+    "traceId": "d0af6d39d92105f539b3e643bb7464c0",
+    "type": "CHAIN",
+    "name": "RunnableLambda (268deca9)",
+    "startTime": "2026-12-25T23:16:30.041Z",
+    "endTime": "2026-12-25T23:16:30.042Z",
+    "depth": 6,
+    "metadata": "{\"resourceAttributes\":{\"telemetry.sdk.language\":\"python\",\"telemetry.sdk.name\":\"opentelemetry\",\"telemetry.sdk.version\":\"1.46.2\",\"service.instance.id\":\"12da481a-8af8-4364-9357-a6210da5c6bd\",\"service.name\":\"customer-support-agent\",\"langfuse.environment\":\"development\",\"langfuse.release\":\"0.1.0\"},\"scope\":{\"name\":\"langfuse-sdk\",\"version\":\"5.3.0\",\"attributes\":{\"public_key\":\"pk-lf-45a046a8-472c-456e-9ca3-cc703a4fa74d\"}}}"
+  },
+  {
+    "id": "47211e12c3c5be6f",
+    "traceId": "d0af6d39d92105f539b3e643bb7464c0",
+    "type": "CHAIN",
+    "name": "RunnableAssign<parsed> (47211e12)",
+    "startTime": "2026-12-25T23:16:30.042Z",
+    "endTime": "2026-12-25T23:16:30.043Z",
+    "depth": 4,
+    "metadata": "{\"resourceAttributes\":{\"telemetry.sdk.language\":\"python\",\"telemetry.sdk.name\":\"opentelemetry\",\"telemetry.sdk.version\":\"1.46.2\",\"service.instance.id\":\"12da481a-8af8-4364-9357-a6210da5c6bd\",\"service.name\":\"customer-support-agent\",\"langfuse.environment\":\"development\",\"langfuse.release\":\"0.1.0\"},\"scope\":{\"name\":\"langfuse-sdk\",\"version\":\"5.3.0\",\"attributes\":{\"public_key\":\"pk-lf-45a046a8-472c-456e-9ca3-cc703a4fa74d\"}}}"
+  },
+  {
+    "id": "8a5521a58b47d053",
+    "traceId": "d0af6d39d92105f539b3e643bb7464c0",
+    "type": "CHAIN",
+    "name": "RunnableParallel<parsed> (8a5521a5)",
+    "startTime": "2026-12-25T23:16:30.042Z",
+    "endTime": "2026-12-25T23:16:30.043Z",
+    "depth": 5,
+    "metadata": "{\"resourceAttributes\":{\"telemetry.sdk.language\":\"python\",\"telemetry.sdk.name\":\"opentelemetry\",\"telemetry.sdk.version\":\"1.46.2\",\"service.instance.id\":\"12da481a-8af8-4364-9357-a6210da5c6bd\",\"service.name\":\"customer-support-agent\",\"langfuse.environment\":\"development\",\"langfuse.release\":\"0.1.0\"},\"scope\":{\"name\":\"langfuse-sdk\",\"version\":\"5.3.0\",\"attributes\":{\"public_key\":\"pk-lf-45a046a8-472c-456e-9ca3-cc703a4fa74d\"}}}"
+  },
+  {
+    "id": "914b198ea456caa7",
+    "traceId": "d0af6d39d92105f539b3e643bb7464c0",
+    "type": "CHAIN",
+    "name": "RunnableLambda (914b198e)",
+    "startTime": "2026-12-25T23:16:30.043Z",
+    "endTime": "2026-12-25T23:16:30.043Z",
+    "depth": 6,
+    "metadata": "{\"resourceAttributes\":{\"telemetry.sdk.language\":\"python\",\"telemetry.sdk.name\":\"opentelemetry\",\"telemetry.sdk.version\":\"1.46.2\",\"service.instance.id\":\"12da481a-8af8-4364-9357-a6210da5c6bd\",\"service.name\":\"customer-support-agent\",\"langfuse.environment\":\"development\",\"langfuse.release\":\"0.1.0\"},\"scope\":{\"name\":\"langfuse-sdk\",\"version\":\"5.3.0\",\"attributes\":{\"public_key\":\"pk-lf-45a046a8-472c-456e-9ca3-cc703a4fa74d\"}}}"
+  },
+  {
+    "id": "8007be72dc58fdb1",
+    "traceId": "d0af6d39d92105f539b3e643bb7464c0",
+    "type": "CHAIN",
+    "name": "route_planned_request (8007be72)",
+    "startTime": "2026-12-25T23:16:30.044Z",
+    "endTime": "2026-12-25T23:16:30.044Z",
+    "depth": 3,
+    "metadata": "{\"resourceAttributes\":{\"telemetry.sdk.language\":\"python\",\"telemetry.sdk.name\":\"opentelemetry\",\"telemetry.sdk.version\":\"1.46.2\",\"service.instance.id\":\"12da481a-8af8-4364-9357-a6210da5c6bd\",\"service.name\":\"customer-support-agent\",\"langfuse.environment\":\"development\",\"langfuse.release\":\"0.1.0\"},\"scope\":{\"name\":\"langfuse-sdk\",\"version\":\"5.3.0\",\"attributes\":{\"public_key\":\"pk-lf-45a046a8-472c-456e-9ca3-cc703a4fa74d\"}}}"
+  },
+  {
+    "id": "69ccdb61972db555",
+    "traceId": "d0af6d39d92105f539b3e643bb7464c0",
+    "type": "CHAIN",
+    "name": "assemble_response (69ccdb61)",
+    "startTime": "2026-12-25T23:16:30.045Z",
+    "endTime": "2026-12-25T23:16:30.045Z",
+    "depth": 2,
+    "metadata": "{\"resourceAttributes\":{\"telemetry.sdk.language\":\"python\",\"telemetry.sdk.name\":\"opentelemetry\",\"telemetry.sdk.version\":\"1.46.2\",\"service.instance.id\":\"12da481a-8af8-4364-9357-a6210da5c6bd\",\"service.name\":\"customer-support-agent\",\"langfuse.environment\":\"development\",\"langfuse.release\":\"0.1.0\"},\"scope\":{\"name\":\"langfuse-sdk\",\"version\":\"5.3.0\",\"attributes\":{\"public_key\":\"pk-lf-45a046a8-472c-456e-9ca3-cc703a4fa74d\"}}}"
+  }
+]

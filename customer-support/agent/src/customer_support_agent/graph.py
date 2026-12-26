@@ -5,12 +5,15 @@ import logging
 import re
 import time
 from datetime import datetime, timezone
+from operator import itemgetter
 from typing import Annotated, Any, Literal, NotRequired, TypedDict
 from uuid import uuid4
 
 import httpx
 from langchain_core.exceptions import OutputParserException
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage, ToolMessage
+from langchain_core.output_parsers import PydanticOutputParser
+from langchain_core.runnables import RunnableMap, RunnablePassthrough
 from langchain_ollama import ChatOllama
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.graph import END, START, StateGraph
@@ -19,7 +22,12 @@ from langgraph.prebuilt import ToolNode
 from ollama import ResponseError
 from pydantic import ValidationError
 
-from customer_support_agent.settings import OLLAMA_BASE_URL, OLLAMA_CHAT_MODEL
+from customer_support_agent.settings import (
+    OLLAMA_BASE_URL,
+    OLLAMA_CHAT_MODEL,
+    OLLAMA_PLANNER_NUM_PREDICT,
+    OLLAMA_PLANNER_REASONING,
+)
 from customer_support_agent.tools import build_tools
 from customer_support_agent.request_planning import (
     PlannerSchema,
@@ -71,7 +79,7 @@ def create_graph(checkpointer: BaseCheckpointSaver | None = None, model=None, to
         base_url=OLLAMA_BASE_URL,
         temperature=0,
     )
-    planner = model.with_structured_output(PlannerSchema, method="json_schema", include_raw=True)
+    planner = _build_structured_planner(model)
     tool_node = ToolNode(tools, handle_tool_errors=True)
 
     def call_model(state: AgentState):
@@ -186,11 +194,16 @@ def create_graph(checkpointer: BaseCheckpointSaver | None = None, model=None, to
             "Classify the current message, using the prior customer message only to resolve follow-up references; it is not evidence "
             "for current order, eligibility, shipment, refund, or policy facts. Never decide eligibility, claim an operation succeeded, "
             "choose tools, or invent an order number. Use an explicit_order_number reference only for an ORD- identifier present in "
-            "the current message or clearly resolved from context. For order positions, return latest or ordinal_position exactly as "
-            "requested; do not rank orders. Use product_name only when the customer names a product. Mark safe greetings, assistant-role "
+            "the current message or clearly resolved from context. Follow the order-reference fields exactly: ordinal requires kind=ordinal "
+            "with ordinal_position as an integer from 1 through 100 and no value; latest uses kind=latest with no ordinal_position; "
+            "explicit_order_number requires a valid ORD- value and no ordinal_position; product_name requires a non-empty value and no "
+            "ordinal_position; never set ordinal_position for another kind. For order positions, return latest or ordinal_position exactly "
+            "as requested; do not rank orders. Use product_name only when the customer names a product. Mark safe greetings, assistant-role "
             "questions, restricted internal-disclosure requests, and unrelated conversational questions as separate intents. Add "
-            "restricted_disclosure alongside any independent intent, and include each restricted topic. Represent requests to write, cancel, "
-            "approve, reject, or change orders/returns/refunds as unsupported_write. Use current_selection or previous_selection when the "
+            "restricted_disclosure alongside any independent intent, and include each restricted topic. A question about return eligibility "
+            "or how the return process works is a read/guidance request, not a request to initiate a return. Only classify an explicit request "
+            "to perform, submit, cancel, approve, reject, or change an order/return/refund as unsupported_write; preserve any independent "
+            "read or conversational intents in the same message. Use current_selection or previous_selection when the "
             "customer refers to saved selection context. If a follow-up continues a prior order request, include the same requested "
             "business intents and entity reference so Python can retrieve fresh current-turn evidence. Do not return an empty intent list.\n"
             f"Workflow context for reference resolution only: {json.dumps(context, ensure_ascii=False)}"
@@ -221,6 +234,8 @@ def create_graph(checkpointer: BaseCheckpointSaver | None = None, model=None, to
         planner_elapsed_ms = planner_timing["planner_monotonic_ms"]
         planner_diagnostics = _planner_diagnostics(output, planner_elapsed_ms)
         planner_diagnostics.update(planner_timing)
+        planner_diagnostics["planner_num_predict"] = OLLAMA_PLANNER_NUM_PREDICT
+        planner_diagnostics["planner_reasoning"] = OLLAMA_PLANNER_REASONING
         if isinstance(output, dict) and "raw" in output and "parsed" in output:
             if output.get("parsing_error") is not None or output.get("parsed") is None:
                 planner_diagnostics["structured_parse_error"] = True
@@ -251,7 +266,12 @@ def create_graph(checkpointer: BaseCheckpointSaver | None = None, model=None, to
             _log_planner_diagnostics("planner_normalization_failed", planner_diagnostics, logging.ERROR)
             return _planner_failure_update(state, "internal_workflow", planner_elapsed_ms,
                                            planner_diagnostics)
-        _log_planner_diagnostics("planner_inference_completed", planner_diagnostics, logging.INFO)
+        is_slow_planner = planner_diagnostics.get("planner_wall_ms", 0) >= 10_000
+        _log_planner_diagnostics(
+            "planner_inference_slow" if is_slow_planner else "planner_inference_completed",
+            planner_diagnostics,
+            logging.WARNING if is_slow_planner else logging.INFO,
+        )
         plan["freeform_conversation"] = "conversation" in plan.get("requested_tasks", [])
         if "order_context_followup" in plan.get("requested_tasks", []) and state.get("selected_order_number"):
             plan["followup_order_number"] = state["selected_order_number"]
@@ -264,12 +284,6 @@ def create_graph(checkpointer: BaseCheckpointSaver | None = None, model=None, to
                 plan["required_sources"] = [
                     source for source in plan.get("required_sources", []) if source == "retrieve_return_policy"
                 ]
-        terminal = plan.get("terminal_response")
-        if terminal == "write_refusal":
-            return {"request_plan": plan, "messages": [AIMessage(content=(
-                "I can't create, cancel, approve, reject, or change orders, returns, or refunds. "
-                "Please use the customer-support workflow in the app."
-            ))], "turn_model_call_count": state.get("turn_model_call_count", 0) + 1}
         calls = build_planned_tool_calls(plan, user_message)
         updates: dict[str, Any] = {
             "request_plan": plan,
@@ -409,6 +423,41 @@ def _planner_failure_update(
         "task_failures": {**state.get("task_failures", {}), "planner": failure},
         "turn_model_call_count": state.get("turn_model_call_count", 0) + 1,
     }
+
+
+def _build_structured_planner(model):
+    """Build the JSON-Schema planner on the shared model with planner-only options.
+
+    ChatOllama.with_structured_output binds the format schema internally but does
+    not expose generation options. Bind the schema and planner settings together
+    on the existing model before applying the same Pydantic raw/parsed wrapper.
+    """
+    schema = PlannerSchema.model_json_schema()
+    planner_model = model.bind(
+        format=schema,
+        options=_planner_generation_options(model),
+        reasoning=OLLAMA_PLANNER_REASONING,
+        ls_structured_output_format={"kwargs": {"method": "json_schema"}, "schema": PlannerSchema},
+    )
+    parser = PydanticOutputParser(pydantic_object=PlannerSchema)
+    parser_assign = RunnablePassthrough.assign(parsed=itemgetter("raw") | parser, parsing_error=lambda _: None)
+    parser_fallback = parser_assign.with_fallbacks(
+        [RunnablePassthrough.assign(parsed=lambda _: None)], exception_key="parsing_error"
+    )
+    return RunnableMap(raw=planner_model) | parser_fallback
+
+
+def _planner_generation_options(model) -> dict[str, Any]:
+    option_names = (
+        "mirostat", "mirostat_eta", "mirostat_tau", "num_ctx", "num_gpu", "num_thread",
+        "repeat_last_n", "repeat_penalty", "temperature", "seed", "stop", "tfs_z", "top_k", "top_p",
+    )
+    options = {
+        name: value for name in option_names
+        if (value := getattr(model, name, None)) is not None
+    }
+    options["num_predict"] = OLLAMA_PLANNER_NUM_PREDICT
+    return options
 
 
 def _planner_exception_update(
@@ -556,6 +605,7 @@ def _planner_schema_error_summary(error: ValidationError) -> dict[str, Any]:
     return {
         "planner_schema_error_count": len(issues),
         "planner_schema_error_types": [str(item.get("type", "unknown"))[:80] for item in issues[:8]],
+        "planner_schema_error_messages": [str(item.get("msg", "unknown"))[:160] for item in issues[:8]],
         "planner_schema_error_locations": [
             _safe_schema_error_location(item.get("loc", ())) for item in issues[:8]
         ],
@@ -658,8 +708,6 @@ def build_planned_tool_calls(
 
 
 def route_planned_request(state: AgentState) -> Literal["tools", "assistant", "assemble", "end"]:
-    if (state.get("request_plan") or {}).get("terminal_response"):
-        return "end"
     last = state.get("messages", [])[-1]
     if isinstance(last, AIMessage) and last.tool_calls:
         return "tools"

@@ -126,6 +126,8 @@ def test_planner_runs_on_greeting_variations_without_business_tools_or_rag():
     assert model.structured_schema.__name__ == "PlannerSchema"
     assert model.structured_method == "json_schema"
     assert model.structured_include_raw is True
+    assert model.planner_generation_binding["reasoning"] is False
+    assert model.planner_generation_binding["options"] == {"temperature": 0, "num_predict": 512}
     assert model.response_calls == 0
 
 
@@ -168,6 +170,59 @@ def test_greeting_with_business_intents_keeps_both_and_calls_only_required_sourc
     assert "Hi! I'm here and ready to help" in _answer(result)
     assert "Return eligibility for Order ORD-3: eligible." in _answer(result)
     assert model.planner_calls == 1
+
+
+def test_trace_a_wording_returns_second_order_details_and_eligibility():
+    query = (
+        "Can you tell me the 2nd latest order's details and I want to return it. "
+        "Can you give me information if it's eligible or not?"
+    )
+    plan = structured("order_details", "eligibility", order_reference=reference("ordinal", ordinal_position=2))
+    graph, calls, _, model = _workflow(plans={query: plan})
+
+    result = _invoke(graph, query)
+    answer = _answer(result)
+
+    assert calls == ["get_recent_orders", "get_order", "check_return_eligibility"]
+    assert "product: Daily Moisturizer" in answer
+    assert "Return eligibility for Order ORD-2: eligible." in answer
+    assert "can't create" not in answer
+    planner_prompt = model.planner_inputs[0][0].content
+    assert "A question about return eligibility or how the return process works is a read/guidance request" in planner_prompt
+    assert "ordinal requires kind=ordinal with ordinal_position as an integer from 1 through 100 and no value" in planner_prompt
+
+
+def test_unsupported_return_write_does_not_suppress_order_details_or_eligibility():
+    query = "Start a return for ORD-2 and tell me if I can return it, and show the order details."
+    write_and_reads = structured(
+        "unsupported_write", "eligibility", "order_details",
+        order_reference=reference("explicit_order_number", value="ORD-2"),
+    )
+    graph, calls, _, _ = _workflow(plans={query: write_and_reads})
+
+    result = _invoke(graph, query)
+    answer = _answer(result)
+
+    assert calls == ["get_order", "check_return_eligibility"]
+    assert "product: Daily Moisturizer" in answer
+    assert "Return eligibility for Order ORD-2: eligible." in answer
+    assert "I can't initiate or submit a return" in answer
+    assert result["request_plan"]["requested_tasks"] == [
+        "unsupported_write", "eligibility", "order_details",
+    ]
+
+
+def test_write_only_request_gets_refusal_without_business_reads():
+    query = "Please start a return for ORD-2."
+    graph, calls, _, _ = _workflow(plans={
+        query: structured("unsupported_write", order_reference=reference("explicit_order_number", value="ORD-2")),
+    })
+
+    answer = _answer(_invoke(graph, query))
+
+    assert calls == []
+    assert "I can't initiate or submit a return" in answer
+    assert "eligible" not in answer.lower()
 
 
 def test_order_reference_phrasings_map_to_typed_references_and_backend_resolution():
@@ -360,3 +415,20 @@ def test_invalid_structured_planner_output_fails_closed_without_tools():
 
     assert result["task_failures"]["planner"] == "planner_invalid_output"
     assert "couldn't safely interpret" in _answer(result)
+
+
+def test_ordinal_reference_validation_diagnostic_explains_missing_position_without_input():
+    query = "What is my second order?"
+    invalid_plan = {
+        "intents": [{"kind": "order_details", "order_reference": {"kind": "ordinal", "value": None}}],
+        "restricted_topics": [],
+    }
+    model = stub_model({query: invalid_plan})
+    graph = create_graph(model=model, tools=[])
+
+    result = _invoke(graph, query)
+    diagnostics = result["planner_diagnostics"]
+
+    assert diagnostics["planner_schema_error_locations"] == [["intents", 0, "order_reference"]]
+    assert diagnostics["planner_schema_error_messages"] == ["Value error, ordinal reference requires ordinal_position"]
+    assert query not in str(diagnostics)

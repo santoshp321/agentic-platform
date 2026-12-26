@@ -114,11 +114,22 @@ def test_schema_rejects_unsupported_and_malformed_planner_output():
         PlannerSchema.model_validate({"intents": []})
 
 
-def test_write_intent_is_refused_and_cannot_trigger_reads():
+def test_write_intent_is_retained_as_a_task_without_authorizing_reads():
     plan = normalized("unsupported_write", order_reference=reference("explicit_order_number", value="ORD-1"))
 
-    assert plan["terminal_response"] == "write_refusal"
+    assert plan["requested_tasks"] == ["unsupported_write"]
+    assert plan.get("terminal_response") is None
+    assert plan["requires_order"] is False
     assert plan["required_sources"] == []
+
+
+def test_unsupported_write_does_not_discard_independent_order_reads():
+    order_reference = reference("explicit_order_number", value="ORD-1")
+    plan = normalized("unsupported_write", "order_details", "eligibility", order_reference=order_reference)
+
+    assert plan["requested_tasks"] == ["unsupported_write", "order_details", "eligibility"]
+    assert plan["requires_order"] is True
+    assert plan["required_sources"] == ["get_order", "check_return_eligibility"]
 
 
 def test_restricted_disclosure_remains_additive_with_business_intent():

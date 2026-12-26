@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping
 
 import httpx
 from langchain_core.messages import AIMessage, HumanMessage
+from langchain_core.runnables import RunnableLambda
 
 from customer_support_agent.request_planning import PlannerSchema, plan_request
 
@@ -48,13 +50,19 @@ class StubModel:
         self.response_calls = 0
         self.structured_include_raw = False
         self.response_inputs = []
+        self.planner_inputs = []
         self.structured_schema = None
         self.structured_method = None
+        self.planner_generation_binding = None
+        self.temperature = 0
 
-    def with_structured_output(self, schema, method: str):
-        self.structured_schema = schema
-        self.structured_method = method
-        return self
+    def bind(self, **kwargs):
+        self.planner_generation_binding = kwargs
+        structured_format = kwargs.get("ls_structured_output_format", {})
+        self.structured_schema = structured_format.get("schema")
+        self.structured_method = structured_format.get("kwargs", {}).get("method")
+        self.structured_include_raw = True
+        return RunnableLambda(self.invoke_structured)
 
     def invoke(self, messages):
         self.response_calls += 1
@@ -65,42 +73,19 @@ class StubModel:
 
     def invoke_structured(self, messages):
         self.planner_calls += 1
+        self.planner_inputs.append(messages)
         if self.planner_error:
             raise self.planner_error
         message = next(item for item in reversed(messages) if isinstance(item, HumanMessage))
         plan = self.plans.get(str(message.content))
         if plan is None:
             raise AssertionError(f"No structured planner fixture for: {message.content}")
-        if self.structured_include_raw:
-            return {
-                "raw": AIMessage(content="", response_metadata=self.planner_metadata),
-                "parsed": plan,
-                "parsing_error": None,
-            }
-        return plan
-
-
-class StubStructuredRunnable:
-    def __init__(self, model: StubModel):
-        self.model = model
-
-    def invoke(self, messages):
-        return self.model.invoke_structured(messages)
+        plan_data = plan.model_dump() if isinstance(plan, PlannerSchema) else plan
+        return AIMessage(content=json.dumps(plan_data), response_metadata=self.planner_metadata)
 
 
 def stub_model(plans: Mapping[str, PlannerSchema | dict], **kwargs) -> StubModel:
-    model = StubModel(plans, **kwargs)
-    model.with_structured_output = lambda schema, method, include_raw=False: _bind_structured(
-        model, schema, method, include_raw
-    )
-    return model
-
-
-def _bind_structured(model: StubModel, schema, method, include_raw=False):
-    model.structured_schema = schema
-    model.structured_method = method
-    model.structured_include_raw = include_raw
-    return StubStructuredRunnable(model)
+    return StubModel(plans, **kwargs)
 
 
 def connection_error() -> Exception:
