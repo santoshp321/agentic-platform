@@ -74,6 +74,8 @@ class AgentState(TypedDict, total=False):
     selected_order_source: str | None
     selection_provenance: SelectionProvenance | None
     pending_order_candidates: list[dict]
+    pending_order_context: dict[str, Any] | None
+    confirmed_order_selection: dict[str, Any] | None
     citations: list[dict]
     task_failures: dict[str, str]
     policy_draft: str
@@ -234,7 +236,10 @@ def create_graph(
             "restricted_disclosure alongside any independent intent, and include each restricted topic. A question about return eligibility "
             "or how the return process works is a read/guidance request, not a request to initiate a return. Only classify an explicit request "
             "to perform, submit, cancel, approve, reject, or change an order/return/refund as unsupported_write; preserve any independent "
-            "read or conversational intents in the same message. Use current_selection or previous_selection when the "
+            "read or conversational intents in the same message. For a request to show/list multiple orders, use one order_collection "
+            "intent and set collection_quantity to the requested number from 1 through 10 (for example, latest three orders means 3). "
+            "Do not represent a collection as one order_details intent or add a second order_details intent for the same collection. "
+            "Use current_selection or previous_selection when the "
             "customer refers to saved selection context. If a follow-up continues a prior order request, include the same requested "
             "business intents and entity reference so Python can retrieve fresh current-turn evidence. Do not return an empty intent list.\n"
             f"Workflow context for reference resolution only: {json.dumps(context, ensure_ascii=False)}"
@@ -279,6 +284,22 @@ def create_graph(
                                                planner_diagnostics)
             output = output["parsed"]
 
+        confirmed_selection = state.get("confirmed_order_selection")
+        pending_order_context = state.get("pending_order_context") or {}
+        if confirmed_selection and isinstance(output, PlannerSchema):
+            # The API validated this selection against the persisted candidate set.
+            output = output.model_copy(update={
+                "intents": [
+                    intent.model_copy(update={
+                        "order_reference": PlannerSchema.OrderReference(kind="previous_selection"),
+                    }) if intent.kind in {
+                        "order_details", "order_status", "shipment_status", "eligibility", "refund_status",
+                        "selection_explanation",
+                    } else intent
+                    for intent in output.intents
+                ]
+            })
+
         try:
             plan = plan_request(
                 output,
@@ -298,6 +319,27 @@ def create_graph(
             _log_planner_diagnostics("planner_normalization_failed", planner_diagnostics, logging.ERROR)
             return _planner_failure_update(state, "internal_workflow", planner_elapsed_ms,
                                            planner_diagnostics)
+        if confirmed_selection and pending_order_context:
+            prior_tasks = pending_order_context.get("requested_tasks", [])
+            if isinstance(prior_tasks, list):
+                plan["requested_tasks"] = list(dict.fromkeys([*prior_tasks, *plan.get("requested_tasks", [])]))
+                plan["requires_order"] = bool(set(plan["requested_tasks"]).intersection({
+                    "order_details", "order_status", "shipment_status", "eligibility", "refund_status",
+                }))
+                plan["required_sources"] = list(dict.fromkeys([
+                    *plan.get("required_sources", []),
+                    *( ["get_order"] if plan["requires_order"] else [] ),
+                    *( ["check_return_eligibility"] if "eligibility" in plan["requested_tasks"] else [] ),
+                    *( ["retrieve_return_policy"] if {"policy", "next_steps"}.intersection(plan["requested_tasks"]) else [] ),
+                ]))
+            selected_number = confirmed_selection.get("order_number")
+            if isinstance(selected_number, str):
+                plan.update({
+                    "reference_kind": "context",
+                    "reference_value": selected_number,
+                    "resolved_order_number": selected_number,
+                    "resolution_status": "ready",
+                })
         planner_diagnostics["planner_reference_kind"] = plan.get("reference_kind") or "none"
         planner_diagnostics["planner_resolution_status"] = plan.get("resolution_status") or "none"
         planner_diagnostics["planner_product_reference"] = plan.get("reference_kind") == "product"
@@ -337,9 +379,16 @@ def create_graph(
         if plan.get("requires_order") and plan.get("resolution_status") == "ready":
             resolved_number = plan.get("resolved_order_number")
             if isinstance(resolved_number, str):
-                updates["selection_provenance"] = _selection_provenance(plan, resolved_number)
+                current_provenance = state.get("selection_provenance")
+                updates["selection_provenance"] = (
+                    current_provenance if current_provenance and current_provenance.get("order_number") == resolved_number
+                    else _selection_provenance(plan, resolved_number)
+                )
                 updates["selected_order_number"] = resolved_number
                 updates["selected_order_source"] = "UI" if plan.get("reference_kind") == "ui" else "NATURAL_LANGUAGE"
+        updates["confirmed_order_selection"] = None
+        if confirmed_selection:
+            updates["pending_order_context"] = None
         if calls:
             updates["messages"] = [AIMessage(content="", tool_calls=calls)]
         return updates
@@ -434,6 +483,21 @@ def create_graph(
                 })
 
             outcome = resolved.get("outcome")
+            if plan.get("collection_requested") and outcome in {"MATCHED", "AMBIGUOUS_ORDERS"}:
+                collection = resolved.get("orders", [])[:plan.get("requested_order_count", 3)]
+                plan.update({
+                    "resolved_order_collection": collection,
+                    "available_order_count": len(collection),
+                    "resolution_status": "collection_ready" if collection else "product_order_not_found",
+                    "required_sources": [],
+                })
+                _record_semantic_resolution(
+                    outcome="COLLECTION_READY" if collection else "NOT_FOUND",
+                    duration_ms=_elapsed_ms(started_ns),
+                    product_candidate_count=len(state.get("product_candidates", [])),
+                    order_candidate_count=len(collection),
+                )
+                return {"request_plan": plan, "pending_order_candidates": [], "pending_order_context": None}
             if outcome == "MATCHED":
                 order = resolved["orders"][0]
                 order_number = order.get("orderNumber") if isinstance(order, dict) else None
@@ -473,15 +537,17 @@ def create_graph(
                     "selected_order_source": "NATURAL_LANGUAGE",
                     "selection_provenance": provenance,
                     "pending_order_candidates": [],
+                    "pending_order_context": None,
                     "messages": [AIMessage(content="", tool_calls=calls)] if calls else [],
                 }
             if outcome == "AMBIGUOUS_PRODUCTS":
                 plan["resolution_status"] = "product_ambiguous"
                 _record_semantic_resolution(
                     outcome="AMBIGUOUS_PRODUCTS", duration_ms=_elapsed_ms(started_ns),
-                    product_candidate_count=len(state.get("product_candidates", [])), order_candidate_count=0,
+                    product_candidate_count=len(state.get("product_candidates", [])),
+                    order_candidate_count=len(resolved.get("orders", [])),
                 )
-                return {"request_plan": plan, "pending_order_candidates": []}
+                return {"request_plan": plan, "pending_order_candidates": [], "pending_order_context": None}
             if outcome == "AMBIGUOUS_ORDERS":
                 plan["resolution_status"] = "awaiting_selection"
                 pending = resolved.get("orders", [])
@@ -490,7 +556,20 @@ def create_graph(
                     product_candidate_count=len(state.get("product_candidates", [])),
                     order_candidate_count=len(pending),
                 )
-                return {"request_plan": plan, "pending_order_candidates": pending}
+                return {
+                    "request_plan": plan,
+                    "pending_order_candidates": pending,
+                    "pending_order_context": {
+                        "source": "product",
+                        "reference_kind": "product",
+                        "matched_product_ids": resolved.get("matched_product_ids", []),
+                        "product_candidates": [
+                            {key: item.get(key) for key in ("product_id", "name", "score")}
+                            for item in state.get("product_candidates", []) if isinstance(item, dict)
+                        ],
+                        "requested_tasks": plan.get("requested_tasks", []),
+                    },
+                }
 
             plan["resolution_status"] = "product_order_not_found"
             _record_semantic_resolution(
@@ -498,7 +577,7 @@ def create_graph(
                 product_candidate_count=len(state.get("product_candidates", [])),
                 order_candidate_count=0,
             )
-            return {"request_plan": plan, "pending_order_candidates": []}
+            return {"request_plan": plan, "pending_order_candidates": [], "pending_order_context": None}
 
         if plan.get("resolution_status") == "needs_explanation_recent_orders":
             recent_evidence = next((item for item in reversed(state.get("turn_evidence", []))
@@ -552,6 +631,15 @@ def create_graph(
             }
 
         resolved_plan, candidates = resolve_recent_order_reference(plan, user_message, records)
+        if resolved_plan.get("resolution_status") == "collection_ready":
+            return {
+                "request_plan": resolved_plan,
+                "pending_order_candidates": [],
+                "pending_order_context": None,
+                "selected_order_number": None,
+                "selected_order_source": None,
+                "selection_provenance": None,
+            }
         if resolved_plan.get("resolution_status") == "ready":
             order_number = resolved_plan.get("resolved_order_number")
             pending_candidates = state.get("pending_order_candidates", [])
@@ -567,7 +655,11 @@ def create_graph(
                 resolved_plan["followup_order_number"] = order_number
             attempted_sources = {item.get("source") for item in state.get("turn_evidence", [])}
             calls = build_planned_tool_calls(resolved_plan, user_message, attempted_sources)
-            provenance = _selection_provenance(resolved_plan, order_number)
+            current_provenance = state.get("selection_provenance")
+            provenance = (
+                current_provenance if current_provenance and current_provenance.get("order_number") == order_number
+                else _selection_provenance(resolved_plan, order_number)
+            )
             return {
                 "request_plan": resolved_plan,
                 "selected_order_number": order_number,
@@ -579,7 +671,18 @@ def create_graph(
         pending_candidates = state.get("pending_order_candidates", [])
         if pending_candidates and not state.get("selected_order_number"):
             candidates = pending_candidates
-        return {"request_plan": resolved_plan, "pending_order_candidates": candidates}
+        pending_context = state.get("pending_order_context")
+        if candidates and not isinstance(pending_context, dict):
+            pending_context = {
+                "source": "recent_orders",
+                "reference_kind": plan.get("reference_kind", "unspecified"),
+                "requested_tasks": plan.get("requested_tasks", []),
+            }
+        return {
+            "request_plan": resolved_plan,
+            "pending_order_candidates": candidates,
+            "pending_order_context": pending_context if candidates else None,
+        }
 
     def route(state: AgentState) -> Literal["tools", "assemble"]:
         last = state["messages"][-1]
@@ -816,7 +919,8 @@ def _planner_schema_error_summary(error: ValidationError) -> dict[str, Any]:
 
 def _safe_schema_error_location(location: object) -> list[str | int]:
     allowed_fields = {
-        "intents", "kind", "order_reference", "value", "ordinal_position", "restricted_topics",
+        "intents", "kind", "order_reference", "value", "ordinal_position", "collection_quantity",
+        "restricted_topics",
     }
     if not isinstance(location, (list, tuple)):
         return []
@@ -896,7 +1000,10 @@ def build_planned_tool_calls(
         if attempted_sources and source in attempted_sources:
             continue
         if source == "get_recent_orders":
-            limit = 10 if plan.get("reference_kind") in {"product", "ordinal"} else 3
+            if plan.get("collection_requested") and plan.get("reference_kind") != "product":
+                limit = plan.get("requested_order_count", 3)
+            else:
+                limit = 10 if plan.get("reference_kind") in {"product", "ordinal"} else 3
             args = {"limit": limit}
         elif source in {"get_order", "check_return_eligibility"}:
             if not order_number:
@@ -1008,6 +1115,33 @@ def parse_policy_citations(messages: list[BaseMessage]) -> list[dict]:
 
 
 def natural_order_candidate(message: str, candidates: list[dict]) -> str | None:
-    """Resolve only a uniquely named persisted candidate from a clarification reply."""
+    """Resolve only one order number or ordinal choice from persisted candidates."""
     matches = [item.get("orderNumber", "") for item in candidates if item.get("orderNumber", "") and re.search(rf"\b{re.escape(item['orderNumber'])}\b", message, re.I)]
-    return matches[0] if len(matches) == 1 else None
+    if len(matches) == 1:
+        return matches[0]
+    if matches:
+        return None
+    ordinal_words = {
+        "first": 1, "1st": 1,
+        "second": 2, "2nd": 2,
+        "third": 3, "3rd": 3,
+        "fourth": 4, "4th": 4,
+        "fifth": 5, "5th": 5,
+        "sixth": 6, "6th": 6,
+        "seventh": 7, "7th": 7,
+        "eighth": 8, "8th": 8,
+        "ninth": 9, "9th": 9,
+        "tenth": 10, "10th": 10,
+    }
+    found = {number for word, number in ordinal_words.items()
+             if re.search(rf"\b(?:{re.escape(word)})\b", message, re.I)}
+    explicit_option = re.search(r"\b(?:option|choice|order)\s+(\d{1,2})\b", message, re.I)
+    if explicit_option:
+        found.add(int(explicit_option.group(1)))
+    if len(found) != 1:
+        return None
+    position = next(iter(found)) - 1
+    if 0 <= position < len(candidates):
+        selected = candidates[position].get("orderNumber")
+        return selected if isinstance(selected, str) else None
+    return None

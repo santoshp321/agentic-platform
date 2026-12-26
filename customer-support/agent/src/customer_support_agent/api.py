@@ -152,6 +152,8 @@ def create_app(graph=None, checkpoint_path=AGENT_CHECKPOINT_PATH) -> FastAPI:
         old_values = old.values if old else {}
         prior_message_count = len(old_values.get("messages") or [])
         pending = old_values.get("pending_order_candidates") or []
+        pending_order_context = old_values.get("pending_order_context")
+        confirmed_order_selection = None
         selected = old_values.get("selected_order_number")
         source = old_values.get("selected_order_source")
         selection_provenance = old_values.get("selection_provenance")
@@ -164,7 +166,21 @@ def create_app(graph=None, checkpoint_path=AGENT_CHECKPOINT_PATH) -> FastAPI:
             if incoming in candidate_numbers:
                 selected = incoming
                 source = request.selected_order_source or ("UI" if request.selected_order_number else "NATURAL_LANGUAGE")
-                if selected != old_values.get("selected_order_number") or source != old_values.get("selected_order_source"):
+                selected_record = next((item for item in pending if item.get("orderNumber") == incoming), {})
+                if isinstance(pending_order_context, dict):
+                    product = selected_record.get("product") if isinstance(selected_record, dict) else None
+                    selection_provenance = {
+                        "order_number": incoming,
+                        "source": pending_order_context.get("source", "clarification"),
+                        "reference_kind": pending_order_context.get("reference_kind", "clarification"),
+                        "candidate_order_numbers": sorted(candidate_numbers),
+                    }
+                    if pending_order_context.get("source") == "product":
+                        selection_provenance["matched_product_ids"] = pending_order_context.get("matched_product_ids", [])
+                        if isinstance(product, dict) and isinstance(product.get("name"), str):
+                            selection_provenance["product_name"] = product["name"]
+                    confirmed_order_selection = {"order_number": incoming}
+                elif selected != old_values.get("selected_order_number") or source != old_values.get("selected_order_source"):
                     selection_provenance = None
                 pending = []
             else:
@@ -214,7 +230,10 @@ def create_app(graph=None, checkpoint_path=AGENT_CHECKPOINT_PATH) -> FastAPI:
                          "task_failures": {},
                          "selected_order_number": selected, "selected_order_source": source,
                          "selection_provenance": selection_provenance,
-                         "pending_order_candidates": pending, "needs_human_support": False},
+                         "pending_order_candidates": pending,
+                         "pending_order_context": pending_order_context,
+                         "confirmed_order_selection": confirmed_order_selection,
+                         "needs_human_support": False},
                         config={
                             **config,
                             "callbacks": callbacks,
@@ -228,6 +247,7 @@ def create_app(graph=None, checkpoint_path=AGENT_CHECKPOINT_PATH) -> FastAPI:
                 source = result.get("selected_order_source", source)
                 selection_provenance = result.get("selection_provenance", selection_provenance)
                 pending = result.get("pending_order_candidates", pending) or []
+                pending_order_context = result.get("pending_order_context", pending_order_context)
                 tool_requests = summarize_tool_requests(turn_messages)
                 tool_executions = summarize_tool_executions(turn_messages)
                 has_tool_error = any(call["outcome"] == "error" for call in tool_executions)
@@ -297,9 +317,11 @@ def create_app(graph=None, checkpoint_path=AGENT_CHECKPOINT_PATH) -> FastAPI:
             found = [number for number in tool_order_numbers if number and number.upper() in last_user_text]
             if len(found) == 1:
                 selected, source = found[0], "NATURAL_LANGUAGE"
-        if pending or selected:
+        if pending or selected or pending_order_context is not None or old_values.get("pending_order_context") is not None:
             app.state.graph.update_state(config, {
                 "pending_order_candidates": pending,
+                "pending_order_context": pending_order_context if pending else None,
+                "confirmed_order_selection": None,
                 "selected_order_number": selected,
                 "selected_order_source": source,
                 "selection_provenance": selection_provenance,

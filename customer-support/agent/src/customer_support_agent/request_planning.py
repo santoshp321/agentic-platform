@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 IntentKind = Literal[
     "order_details", "order_status", "shipment_status", "eligibility", "refund_status",
+    "order_collection",
     "policy", "next_steps", "greeting", "assistant_profile", "restricted_disclosure",
     "selection_explanation", "order_context_followup", "conversation", "unsupported_write",
 ]
@@ -71,6 +72,20 @@ class PlannerSchema(BaseModel):
 
         kind: IntentKind
         order_reference: PlannerSchema.OrderReference | None = None
+        collection_quantity: int | None = Field(
+            default=None,
+            ge=1,
+            le=10,
+            description="Required from 1 through 10 only for order_collection; number of recent orders requested.",
+        )
+
+        @model_validator(mode="after")
+        def validate_collection_quantity(self):
+            if self.kind == "order_collection" and self.collection_quantity is None:
+                raise ValueError("order_collection requires collection_quantity")
+            if self.kind != "order_collection" and self.collection_quantity is not None:
+                raise ValueError("collection_quantity is only valid for order_collection")
+            return self
 
     intents: list[Intent] = Field(min_length=1, max_length=16)
     restricted_topics: list[DisclosureTopic] = Field(default_factory=list, max_length=9)
@@ -89,6 +104,7 @@ class PlannerSchema(BaseModel):
 
 Task = Literal[
     "order_details", "order_status", "shipment_status", "eligibility", "refund_status",
+    "order_collection",
     "policy", "next_steps", "greeting", "assistant_profile", "restricted_disclosure",
     "selection_explanation", "order_context_followup", "conversation", "unsupported_write",
 ]
@@ -99,6 +115,7 @@ ResolutionStatus = Literal[
     "ready", "needs_recent_orders", "needs_explanation_recent_orders", "awaiting_selection",
     "no_match", "no_orders", "position_unavailable", "source_error", "needs_product_search", "needs_product_orders",
     "product_not_found", "product_order_not_found", "product_index_unavailable", "product_ambiguous",
+    "collection_ready",
 ]
 class SelectionProvenance(TypedDict, total=False):
     """Workflow context explaining how an order reference was resolved."""
@@ -131,6 +148,10 @@ class RequestPlan(TypedDict, total=False):
     selection_provenance: SelectionProvenance | None
     restricted_topics: list[str]
     freeform_conversation: bool
+    collection_requested: bool
+    requested_order_count: int
+    resolved_order_collection: list[dict]
+    available_order_count: int
 
 
 BUSINESS_TASKS = {"order_details", "order_status", "shipment_status", "eligibility", "refund_status"}
@@ -141,6 +162,7 @@ INTENT_TO_TASK: dict[str, Task] = {
     "shipment_status": "shipment_status",
     "eligibility": "eligibility",
     "refund_status": "refund_status",
+    "order_collection": "order_collection",
     "policy": "policy",
     "next_steps": "next_steps",
     "greeting": "greeting",
@@ -165,7 +187,7 @@ def plan_request(
 
     plan: RequestPlan = {
         "requested_tasks": tasks,
-        "requires_order": bool(BUSINESS_TASKS.intersection(tasks)),
+        "requires_order": bool(BUSINESS_TASKS.intersection(tasks) or "order_collection" in tasks),
         "restricted_topics": list(parsed.restricted_topics),
     }
     if selection_provenance:
@@ -177,19 +199,55 @@ def plan_request(
             "reference_kind": "ui",
         }
 
-    intents_requiring_order = [item for item in parsed.intents if item.kind in SOURCE_TASKS]
+    collection_intents = [item for item in parsed.intents if item.kind == "order_collection"]
+    intents_requiring_order = [item for item in parsed.intents if item.kind in SOURCE_TASKS or item.kind == "order_collection"]
     supplied_references = [item.order_reference for item in intents_requiring_order if item.order_reference]
-    normalized_references = {_reference_identity(item) for item in supplied_references}
+    # Current-turn explicit and positional references outrank semantic product language.
+    # Conflicting explicit/positional references still require clarification.
+    decisive_references = [item for item in supplied_references
+                           if item.kind in {"explicit_order_number", "latest", "ordinal"}]
+    product_references = [item for item in supplied_references
+                          if item.kind in {"product_name", "product_description"}]
+    selected_references = decisive_references or product_references or supplied_references
+    normalized_references = {_reference_identity(item) for item in selected_references}
     if len(normalized_references) > 1:
         plan.update({
             "reference_kind": "unspecified",
             "resolution_status": "awaiting_selection",
             "required_sources": ["retrieve_return_policy"] if {"policy", "next_steps"}.intersection(tasks) else [],
         })
-        plan["requires_order"] = bool(BUSINESS_TASKS.intersection(tasks))
+        plan["requires_order"] = bool(BUSINESS_TASKS.intersection(tasks) or "order_collection" in tasks)
         return plan
 
-    reference = supplied_references[0] if supplied_references else None
+    reference = selected_references[0] if selected_references else None
+
+    if collection_intents:
+        quantity = collection_intents[0].collection_quantity
+        if len(collection_intents) > 1:
+            plan.update({"reference_kind": "unspecified", "resolution_status": "awaiting_selection",
+                         "required_sources": []})
+            return plan
+        if reference and reference.kind not in {"latest", "product_name", "product_description"}:
+            # A singular explicit/positional selection cannot be silently converted to a collection.
+            plan.update({"reference_kind": "unspecified", "resolution_status": "awaiting_selection",
+                         "required_sources": []})
+            return plan
+        plan.update({
+            "collection_requested": True,
+            "requested_order_count": quantity,
+            "reference_kind": "latest" if reference is None or reference.kind == "latest" else "product",
+            "resolution_status": "needs_product_search" if reference and reference.kind in {"product_name", "product_description"}
+                else "needs_recent_orders",
+            "required_sources": (["retrieve_return_policy"] if {"policy", "next_steps"}.intersection(tasks) else [])
+                if reference and reference.kind in {"product_name", "product_description"}
+                else ["get_recent_orders", *( ["retrieve_return_policy"] if {"policy", "next_steps"}.intersection(tasks) else [] )],
+        })
+        if reference and reference.kind in {"product_name", "product_description"}:
+            plan["reference_value"] = reference.value.strip() if reference.value else None
+            plan["product_reference_requested"] = True
+        else:
+            plan["ordinal_position"] = 1
+        return plan
     if reference is None and selected_order_number:
         reference = PlannerSchema.OrderReference(
             kind="current_selection" if selected_order_source == "UI" else "previous_selection"
@@ -292,6 +350,32 @@ def resolve_recent_order_reference(plan: RequestPlan, message: str, records: obj
     resolver; matching product names directly against orders would bypass semantic ranking.
     """
     updated = dict(plan)
+    if plan.get("collection_requested") and plan.get("reference_kind") != "product":
+        if not isinstance(records, list) or not records:
+            updated["resolution_status"] = "no_orders"
+            updated["resolved_order_collection"] = []
+            updated["available_order_count"] = 0
+            return updated, []
+        unique_records: list[dict] = []
+        seen_order_numbers: set[str] = set()
+        for record in records:
+            order_number = record.get("orderNumber") if isinstance(record, dict) else None
+            if not isinstance(order_number, str) or not ORDER_NUMBER_FORMAT.fullmatch(order_number):
+                continue
+            normalized = order_number.upper()
+            if normalized in seen_order_numbers:
+                continue
+            seen_order_numbers.add(normalized)
+            unique_records.append(record)
+        requested = plan.get("requested_order_count", 3)
+        collection = unique_records[:requested]
+        updated.update({
+            "resolved_order_collection": collection,
+            "available_order_count": len(collection),
+            "resolution_status": "collection_ready" if collection else "no_orders",
+            "required_sources": [],
+        })
+        return updated, []
     if plan.get("reference_kind") == "product":
         updated["resolution_status"] = "needs_product_search"
         return updated, []

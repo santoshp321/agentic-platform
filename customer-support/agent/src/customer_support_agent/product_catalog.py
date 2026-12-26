@@ -426,19 +426,30 @@ def resolve_product_orders(
         sku for sku in ranked
         if float(by_product[best]["score"]) - float(by_product[sku]["score"]) < score_margin
     ]
-    if len(plausible_products) > 1:
-        return {"outcome": "AMBIGUOUS_PRODUCTS", "orders": [], "matched_product_ids": plausible_products}
-
     owned: dict[str, list[dict[str, Any]]] = {}
     for order in recent_orders:
         product = order.get("product") if isinstance(order, dict) else None
         sku = product.get("sku") if isinstance(product, dict) else None
-        if isinstance(sku, str) and sku in by_product:
+        if isinstance(sku, str) and sku in plausible_products:
             owned.setdefault(sku, []).append(order)
-    if best not in owned:
+    matching_orders: list[dict[str, Any]] = []
+    seen_orders: set[str] = set()
+    for sku in plausible_products:
+        for order in owned.get(sku, []):
+            order_number = order.get("orderNumber")
+            if not isinstance(order_number, str) or order_number.upper() in seen_orders:
+                continue
+            seen_orders.add(order_number.upper())
+            matching_orders.append(order)
+    if len(plausible_products) > 1:
+        return {
+            "outcome": "AMBIGUOUS_PRODUCTS",
+            "orders": matching_orders,
+            "matched_product_ids": plausible_products,
+        }
+    if best not in owned or not matching_orders:
         return {"outcome": "NOT_FOUND", "orders": [], "matched_product_ids": []}
 
-    matching_orders = owned[best]
     if len(matching_orders) > 1:
         return {"outcome": "AMBIGUOUS_ORDERS", "orders": matching_orders, "matched_product_ids": [best]}
     return {"outcome": "MATCHED", "orders": matching_orders, "matched_product_ids": [best]}

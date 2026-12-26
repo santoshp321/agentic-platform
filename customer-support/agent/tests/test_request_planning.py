@@ -51,6 +51,41 @@ def test_latest_and_second_latest_are_explicit_structured_positions():
     assert resolve_recent_order_reference(second, "", records)[0]["resolved_order_number"] == "ORD-SECOND"
 
 
+def test_order_collection_preserves_quantity_and_distinct_backend_records():
+    parsed = PlannerSchema(intents=[PlannerSchema.Intent(kind="order_collection", collection_quantity=3)])
+    plan = plan_request(parsed)
+    records = [
+        recent_order("ORD-1", "First", "2026-12-24T00:00:00Z"),
+        recent_order("ORD-2", "Second", "2026-12-23T00:00:00Z"),
+        recent_order("ORD-3", "Third", "2026-12-22T00:00:00Z"),
+    ]
+
+    resolved, candidates = resolve_recent_order_reference(plan, "", records)
+
+    assert plan["collection_requested"] is True
+    assert plan["requested_order_count"] == 3
+    assert plan["required_sources"] == ["get_recent_orders"]
+    assert resolved["resolution_status"] == "collection_ready"
+    assert [item["orderNumber"] for item in resolved["resolved_order_collection"]] == [
+        "ORD-1", "ORD-2", "ORD-3",
+    ]
+    assert candidates == []
+
+
+def test_explicit_order_reference_takes_precedence_over_product_reference():
+    parsed = structured(
+        "order_details", "eligibility",
+        order_reference=reference("product_description", value="shirt"),
+    )
+    parsed.intents[1].order_reference = reference("explicit_order_number", value="ORD-42")
+
+    plan = plan_request(parsed)
+
+    assert plan["reference_kind"] == "explicit"
+    assert plan["resolved_order_number"] == "ORD-42"
+    assert plan["required_sources"] == ["get_order", "check_return_eligibility"]
+
+
 def test_explicit_identifiers_are_format_validated_and_ui_context_is_only_fallback():
     with pytest.raises(ValidationError):
         reference("explicit_order_number", value="ORD bad")
@@ -112,6 +147,10 @@ def test_schema_rejects_unsupported_and_malformed_planner_output():
         PlannerSchema.model_validate({"intents": [{"kind": "order_details", "unexpected": True}]})
     with pytest.raises(ValidationError):
         PlannerSchema.model_validate({"intents": []})
+    with pytest.raises(ValidationError):
+        PlannerSchema.model_validate({"intents": [{"kind": "order_collection"}]})
+    with pytest.raises(ValidationError):
+        PlannerSchema.model_validate({"intents": [{"kind": "order_collection", "collection_quantity": 11}]})
 
 
 def test_write_intent_is_retained_as_a_task_without_authorizing_reads():

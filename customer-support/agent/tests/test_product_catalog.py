@@ -149,7 +149,7 @@ def test_semantic_candidates_must_be_owned_and_close_products_are_ambiguous():
     result = resolve_product_orders([candidate_a, candidate_b], orders, score_margin=0.08)
 
     assert result["outcome"] == "AMBIGUOUS_PRODUCTS"
-    assert result["orders"] == []
+    assert [item["orderNumber"] for item in result["orders"]] == ["ORD-A", "ORD-B"]
     assert set(result["matched_product_ids"]) == {"SKU-A", "SKU-B"}
 
     no_ownership = resolve_product_orders([candidate_a], [

@@ -43,6 +43,8 @@ def _default_plans():
         "Check eligibility for ORD-2 and tell me which model you are.": structured(
             "eligibility", "restricted_disclosure", order_reference=explicit_2, restricted_topics=["model"]),
         "Check return eligibility for my latest order.": structured("eligibility", order_reference=reference("latest")),
+        "Show me my latest three orders.": structured("order_collection", collection_quantity=3),
+        "Show me my latest three orders, please.": structured("order_collection", collection_quantity=3),
         "Show the status for my order for Wireless Headphones.": structured(
             "order_status", order_reference=reference("product_name", value="Wireless Headphones")),
         "What is the status of Daily Moisturizer?": structured(
@@ -52,9 +54,10 @@ def _default_plans():
     }
 
 
-def _workflow(fail_source: str | None = None, fail_model: bool = False, plans=None, product_catalog=None):
+def _workflow(fail_source: str | None = None, fail_model: bool = False, plans=None, product_catalog=None,
+              recent_orders=None, observed_recent_limits=None):
     calls: list[str] = []
-    orders = [
+    orders = recent_orders or [
         {"orderNumber": "ORD-1", "createdAt": "2026-12-24T00:00:00Z", "status": "DELIVERED",
          "quantity": 1, "product": {"sku": "SKU-LAMP", "name": "Desk Lamp"}},
         {"orderNumber": "ORD-2", "createdAt": "2026-12-23T00:00:00Z", "status": "DELIVERED",
@@ -77,7 +80,9 @@ def _workflow(fail_source: str | None = None, fail_model: bool = False, plans=No
     @tool
     def get_recent_orders(limit: int = 3) -> str:
         """Retrieve up to ten recent orders in backend order."""
-        return result("get_recent_orders", orders)
+        if observed_recent_limits is not None:
+            observed_recent_limits.append(limit)
+        return result("get_recent_orders", orders[:limit])
 
     @tool
     def get_order(orderNumber: str) -> str:
@@ -366,6 +371,113 @@ def test_product_without_catalog_match_does_not_read_orders_or_select_unrelated_
     assert calls == []
     assert "couldn't find a sufficiently close product match" in _answer(result)
     assert "ORD-" not in _answer(result)
+
+
+def test_product_catalog_match_without_customer_order_returns_not_found():
+    query = "Show me my Wireless Headphones order."
+    plan = structured("order_details", order_reference=reference("product_description", value="Wireless Headphones"))
+    graph, calls, _, _ = _workflow(plans={query: plan})
+
+    result = _invoke(graph, query)
+
+    assert result["request_plan"]["resolution_status"] == "product_order_not_found"
+    assert calls == ["get_recent_orders"]
+    assert "no matching order in the ten most recent orders" in _answer(result)
+    assert "ORD-" not in _answer(result)
+
+
+def test_product_reference_with_multiple_customer_orders_preserves_candidates_for_clarification():
+    query = "Show me my tee order."
+    plan = structured("order_details", order_reference=reference("product_description", value="tee"))
+    orders = [
+        {"orderNumber": "ORD-TEE-1", "status": "DELIVERED", "quantity": 1,
+         "product": {"sku": "SKU-TSHIRT", "name": "Cotton T-Shirt"}},
+        {"orderNumber": "ORD-TEE-2", "status": "SHIPPED", "quantity": 2,
+         "product": {"sku": "SKU-TSHIRT", "name": "Cotton T-Shirt"}},
+    ]
+    graph, calls, _, _ = _workflow(plans={query: plan}, recent_orders=orders)
+
+    result = _invoke(graph, query)
+
+    assert result["request_plan"]["resolution_status"] == "awaiting_selection"
+    assert calls == ["get_recent_orders"]
+    assert [item["orderNumber"] for item in result["pending_order_candidates"]] == ["ORD-TEE-1", "ORD-TEE-2"]
+    assert result["pending_order_context"]["source"] == "product"
+    assert result["pending_order_context"]["matched_product_ids"] == ["SKU-TSHIRT"]
+    assert "choose one" in _answer(result)
+
+
+def test_confirmed_product_candidate_uses_original_request_and_selected_candidate():
+    query = "the second one"
+    graph, calls, _, _ = _workflow(plans={query: structured("order_context_followup")})
+    result = _invoke(
+        graph,
+        query,
+        selected_order_number="ORD-2",
+        selected_order_source="NATURAL_LANGUAGE",
+        selection_provenance={
+            "order_number": "ORD-2", "source": "product", "reference_kind": "product",
+            "product_name": "Cotton T-Shirt", "matched_product_ids": ["SKU-TSHIRT"],
+            "candidate_order_numbers": ["ORD-1", "ORD-2"],
+        },
+        pending_order_context={"source": "product", "requested_tasks": ["order_details", "eligibility"]},
+        confirmed_order_selection={"order_number": "ORD-2"},
+    )
+
+    assert result["request_plan"]["resolved_order_number"] == "ORD-2"
+    assert result["request_plan"]["requested_tasks"] == ["order_details", "eligibility", "order_context_followup"]
+    assert calls == ["get_order", "check_return_eligibility"]
+    assert "product: Daily Moisturizer" in _answer(result)
+    assert result["selection_provenance"]["source"] == "product"
+
+
+def test_latest_three_orders_returns_three_distinct_records_without_single_selection():
+    query = "Show me my latest three orders."
+    recent_limits = []
+    graph, calls, orders, _ = _workflow(
+        plans={query: structured("order_collection", collection_quantity=3)},
+        observed_recent_limits=recent_limits,
+    )
+
+    result = _invoke(graph, query)
+    answer = _answer(result)
+
+    assert calls == ["get_recent_orders"]
+    assert recent_limits == [3]
+    assert result["request_plan"]["requested_order_count"] == 3
+    assert [item["orderNumber"] for item in result["request_plan"]["resolved_order_collection"]] == [
+        item["orderNumber"] for item in orders
+    ]
+    assert all(item["orderNumber"] in answer for item in orders)
+    assert answer.index("ORD-1") < answer.index("ORD-2") < answer.index("ORD-3")
+    assert "product: Desk Lamp" in answer and "product: Daily Moisturizer" in answer
+    assert "status: delivered" in answer
+    assert result.get("selected_order_number") is None
+
+
+def test_latest_three_orders_when_fewer_are_available_reports_count_and_keeps_each_record():
+    query = "Show me my latest three orders, please."
+    orders = [
+        {"orderNumber": "ORD-A", "status": "DELIVERED", "quantity": 1,
+         "product": {"sku": "SKU-A", "name": "Alpha Product"}},
+        {"orderNumber": "ORD-B", "status": "SHIPPED", "quantity": 2,
+         "product": {"sku": "SKU-B", "name": "Beta Product"}},
+    ]
+    recent_limits = []
+    graph, calls, _, _ = _workflow(
+        plans={query: structured("order_collection", collection_quantity=3)}, recent_orders=orders,
+        observed_recent_limits=recent_limits,
+    )
+
+    result = _invoke(graph, query)
+    answer = _answer(result)
+
+    assert calls == ["get_recent_orders"]
+    assert recent_limits == [3]
+    assert "asked for 3 recent orders; I found 2 available" in answer
+    assert "Order ORD-A; product: Alpha Product; quantity: 1; status: delivered." in answer
+    assert "Order ORD-B; product: Beta Product; quantity: 2; status: shipped." in answer
+    assert "ORD-A" in answer and "ORD-B" in answer and "ORD-C" not in answer
 
 
 def test_close_catalog_products_request_clarification_even_if_only_one_was_recently_ordered():

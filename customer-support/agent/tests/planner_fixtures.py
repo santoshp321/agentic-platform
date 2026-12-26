@@ -19,9 +19,14 @@ def reference(kind: str, value: str | None = None, ordinal_position: int | None 
     return PlannerSchema.OrderReference.model_validate(data)
 
 
-def structured(*kinds: str, order_reference=None, restricted_topics: list[str] | None = None):
+def structured(*kinds: str, order_reference=None, restricted_topics: list[str] | None = None,
+               collection_quantity: int | None = None):
     return PlannerSchema(
-        intents=[PlannerSchema.Intent(kind=kind, order_reference=order_reference) for kind in kinds],
+        intents=[PlannerSchema.Intent(
+            kind=kind,
+            order_reference=order_reference,
+            collection_quantity=collection_quantity if kind == "order_collection" else None,
+        ) for kind in kinds],
         restricted_topics=restricted_topics or [],
     )
 

@@ -210,3 +210,36 @@ Manual live acceptance remains required:
 - Add a labeled retrieval evaluation set and recalibrate thresholds for the selected embedding model/catalog.
 - For a larger catalog, consider batch embeddings, retry backoff, index generations/atomic collection swap, health readiness, and a process-safe single-writer strategy.
 - The later SRE agent should instrument model, vector-store, and source API stages independently and retain the same separation between retrieved candidates and authoritative entity resolution.
+
+## 16. Follow-up implementation: multiple-order resolution and collections
+
+This section records the later implementation that extends the single-order behavior above. It distinguishes a request that must resolve one order from a request whose intent is to retrieve a set of orders.
+
+### Single-order product resolution
+
+For one product reference, Chroma returns product IDs and similarity scores. Python retains close product candidates, then intersects those IDs with the actual product SKUs in the Spring recent-order response. It deduplicates matching records by `orderNumber` while retaining each order's own product and status fields.
+
+- No matching customer order in the returned window produces `product_order_not_found`; another product or order is never substituted.
+- One matching order produces `MATCHED` and the graph retrieves fresh order details, plus eligibility when requested.
+- Multiple orders for one accepted product produce `AMBIGUOUS_ORDERS`. The full Spring order records are persisted as pending candidates and returned to the client for clarification.
+- Close product candidates remain `AMBIGUOUS_PRODUCTS`. Python checks the associated order records before returning this result and traces both product-candidate and matching-order counts; the customer must clarify the product before an order is selected.
+- On a clarification turn, a supplied order number or an ordinal such as “the second one” is resolved only against the original pending candidate list. The API rejects a number outside that set. Product reference, matched product IDs, requested tasks, and candidate order numbers are retained as selection provenance; the original request's order tasks resume against the chosen candidate.
+
+Current-message explicit order numbers and positional references are prioritized over product-description references during plan normalization. Conflicting explicit/positional references remain unresolved and require clarification. A saved selection remains fallback context and cannot override a current product or positional reference.
+
+### Collection retrieval
+
+The planner now has a distinct `order_collection` intent and a required `collection_quantity` from 1 through 10. It does not encode “latest three orders” as a singular `order_details` request with one selected order.
+
+For a general recent-order collection, Python requests the requested quantity from Spring's ordered recent-orders API, removes duplicate order numbers, and preserves the returned order records together. The deterministic response formats each record independently with its own order number, product name, quantity, and status. If fewer records are returned, it states how many were available. It does not populate the singular selected-order state or call `get_order` once per item because the recent-order records already contain the detail fields used for the collection response.
+
+The Spring API currently permits up to ten recent orders. A collection is therefore bounded at ten, and results reflect the order window returned by that endpoint. This is different from the single-order product path, which searches up to ten recent orders to verify product ownership and then resolves one record or asks for clarification.
+
+### Implementation and verification additions
+
+- `request_planning.py`: adds the typed `order_collection` planner intent, quantity validation, collection planning fields, and explicit/positional-over-product reference precedence.
+- `graph.py`: fetches the collection using its requested quantity, preserves verified candidate-set context across product clarification, and avoids assigning one selected order to a collection.
+- `product_catalog.py`: intersects all plausible product IDs with customer orders and retains the associated order records for ambiguity handling.
+- `responses.py`: renders each collection record with its own order identity/product/status and reports fewer-than-requested results.
+- `api.py`: resolves natural-language candidate positions only within the persisted candidate list, validates order-number selections against that same list, and carries product provenance into the resumed request.
+- Acceptance tests cover one product/order match, multiple orders for one product, no owned order for a catalog match, latest three orders, fewer than three available, explicit order lookup, and contextual selection after an order was selected. Tests use deterministic planner and backend fixtures; they do not assert live model or API latency.

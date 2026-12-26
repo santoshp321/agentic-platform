@@ -15,7 +15,7 @@ from customer_support_agent.api import (
     summarize_tool_executions,
     summarize_tool_requests,
 )
-from customer_support_agent.graph import collect_current_turn_evidence, create_graph
+from customer_support_agent.graph import collect_current_turn_evidence, create_graph, natural_order_candidate
 from customer_support_agent import api as agent_api
 from customer_support_agent.settings import OLLAMA_CHAT_MODEL
 from planner_fixtures import structured, stub_model
@@ -219,7 +219,42 @@ def test_pending_selection_rejects_arbitrary_order_after_running_planner(tmp_pat
     assert response.json()["pendingOrderSelection"] == graph.values["pending_order_candidates"]
     assert len(graph.invocations) == 1
     assert graph.invocations[0][0]["pending_order_candidates"] == graph.values["pending_order_candidates"]
-    assert graph.invocations[0][0]["selected_order_number"] is None
+
+
+def test_natural_candidate_choice_resolves_only_an_ordinal_inside_original_candidate_list():
+    candidates = [{"orderNumber": "ORD-1"}, {"orderNumber": "ORD-2"}]
+
+    assert natural_order_candidate("the second one", candidates) == "ORD-2"
+    assert natural_order_candidate("the third one", candidates) is None
+    assert natural_order_candidate("please use ORD-999", candidates) is None
+
+
+def test_candidate_selection_keeps_product_resolution_provenance_for_confirmed_order(tmp_path):
+    graph = FakeGraph()
+    candidates = [
+        {"orderNumber": "ORD-1", "product": {"sku": "SKU-TEE", "name": "Cotton T-Shirt"}},
+        {"orderNumber": "ORD-2", "product": {"sku": "SKU-TEE", "name": "Cotton T-Shirt"}},
+    ]
+    graph.values = {
+        "pending_order_candidates": candidates,
+        "pending_order_context": {
+            "source": "product", "matched_product_ids": ["SKU-TEE"],
+            "requested_tasks": ["order_details", "eligibility"],
+        },
+        "selected_order_number": None,
+        "selected_order_source": None,
+    }
+
+    response = post(create_app(graph=graph, checkpoint_path=tmp_path / "unused.sqlite"),
+                    {"message": "the second one"})
+
+    assert response.status_code == 200
+    state = graph.invocations[0][0]
+    assert state["selected_order_number"] == "ORD-2"
+    assert state["confirmed_order_selection"] == {"order_number": "ORD-2"}
+    assert state["selection_provenance"]["source"] == "product"
+    assert state["selection_provenance"]["matched_product_ids"] == ["SKU-TEE"]
+    assert state["selection_provenance"]["candidate_order_numbers"] == ["ORD-1", "ORD-2"]
 
 
 def test_pending_selection_accepts_natural_language_candidate_and_resumes(tmp_path):

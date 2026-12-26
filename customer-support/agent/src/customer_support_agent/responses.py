@@ -68,8 +68,9 @@ def compose_planned_response(
     parts: list[str] = []
     needs_human_support = False
     order_tasks = {"order_details", "order_status", "shipment_status", "refund_status"}
+    collection_requested = bool(plan.get("collection_requested"))
     order: dict[str, Any] | None = None
-    if any(task in tasks for task in order_tasks):
+    if not collection_requested and any(task in tasks for task in order_tasks):
         source_result = latest_evidence(evidence, "get_order")
         payload = source_result.get("payload") if source_result else None
         if isinstance(payload, dict):
@@ -82,9 +83,29 @@ def compose_planned_response(
         "needs_recent_orders", "no_orders", "position_unavailable", "awaiting_selection", "no_match", "source_error",
         "needs_product_search", "product_not_found", "product_order_not_found", "product_index_unavailable", "product_ambiguous",
     }
+    if collection_requested:
+        unresolved_order = True
     if resolution_status in {"product_not_found", "product_order_not_found", "product_ambiguous"}:
         needs_human_support = False
-    if unresolved_order and order_tasks.intersection(tasks):
+    if collection_requested:
+        if resolution_status == "collection_ready":
+            collection = plan.get("resolved_order_collection", [])
+            requested = plan.get("requested_order_count", 3)
+            if not collection:
+                parts.append("I couldn't find any recent orders in the available order history.")
+            else:
+                if len(collection) < requested:
+                    parts.append(f"You asked for {requested} recent orders; I found {len(collection)} available:")
+                elif plan.get("reference_kind") == "product":
+                    parts.append(f"Here are the latest {len(collection)} matching recent orders:")
+                else:
+                    parts.append(f"Here are your latest {len(collection)} orders:")
+                lines = [_format_collection_order(item) for item in collection]
+                parts.extend(line for line in lines if line)
+        else:
+            parts.append(_order_resolution_message(plan, evidence))
+            needs_human_support = resolution_status in {"source_error", "product_index_unavailable"}
+    if not collection_requested and unresolved_order and order_tasks.intersection(tasks):
         resume_no_match = (
             "order_context_followup" in tasks
             and plan.get("followup_previous_reference")
@@ -94,7 +115,7 @@ def compose_planned_response(
             parts.append(_order_resolution_message(plan, evidence))
         needs_human_support = needs_human_support or resolution_status in {"source_error", "product_index_unavailable"}
 
-    if "order_status" in tasks:
+    if not collection_requested and "order_status" in tasks:
         order_number = order.get("orderNumber") if order else None
         status = order.get("status") if order else None
         if unresolved_order:
@@ -105,7 +126,7 @@ def compose_planned_response(
             parts.append(_missing_order_text(plan, evidence, "status"))
             needs_human_support = True
 
-    if "order_details" in tasks:
+    if not collection_requested and "order_details" in tasks:
         if unresolved_order:
             pass
         elif not order:
@@ -132,7 +153,7 @@ def compose_planned_response(
                 parts.append(_order_limitation("details"))
                 needs_human_support = True
 
-    if "shipment_status" in tasks:
+    if not collection_requested and "shipment_status" in tasks:
         order_number = order.get("orderNumber") if order else None
         shipment = order.get("shipment") if order and isinstance(order.get("shipment"), dict) else None
         if unresolved_order:
@@ -152,7 +173,7 @@ def compose_planned_response(
             parts.append(_order_limitation("shipment status"))
             needs_human_support = True
 
-    if "refund_status" in tasks:
+    if not collection_requested and "refund_status" in tasks:
         if unresolved_order:
             pass
         elif not order:
@@ -171,8 +192,14 @@ def compose_planned_response(
                 parts.append(f"Refund status for Order {order_number}: {refund['status'].replace('_', ' ').lower()}.")
 
     if "eligibility" in tasks:
-        eligibility_result = latest_evidence(evidence, "check_return_eligibility")
-        payload = eligibility_result.get("payload") if eligibility_result else None
+        if collection_requested:
+            parts.append("I can check return eligibility for one specific order. Please choose an order number from the list.")
+            needs_human_support = False
+            eligibility_result = None
+            payload = None
+        else:
+            eligibility_result = latest_evidence(evidence, "check_return_eligibility")
+            payload = eligibility_result.get("payload") if eligibility_result else None
         if not isinstance(payload, dict) or not isinstance(payload.get("eligible"), bool):
             kind = _source_error_kind(evidence, "check_return_eligibility")
             if kind == "not_found":
@@ -288,6 +315,25 @@ def compose_planned_response(
         )
 
     return "\n\n".join(part for part in parts if part), needs_human_support
+
+
+def _format_collection_order(order: Any) -> str:
+    if not isinstance(order, dict):
+        return ""
+    details: list[str] = []
+    order_number = order.get("orderNumber")
+    if isinstance(order_number, str):
+        details.append(f"Order {order_number}")
+    product = order.get("product") if isinstance(order.get("product"), dict) else {}
+    if isinstance(product.get("name"), str):
+        details.append(f"product: {product['name']}")
+    quantity = order.get("quantity")
+    if isinstance(quantity, int):
+        details.append(f"quantity: {quantity}")
+    status = order.get("status")
+    if isinstance(status, str):
+        details.append(f"status: {status.replace('_', ' ').lower()}")
+    return "- " + "; ".join(details) + "." if details else ""
 
 
 def _order_resolution_message(plan: RequestPlan, evidence: list[dict]) -> str:
