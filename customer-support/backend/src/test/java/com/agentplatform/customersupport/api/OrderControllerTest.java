@@ -31,6 +31,22 @@ class OrderControllerTest {
     @MockitoBean StatusHistoryRepository histories;
     @MockitoBean ProductRepository products;
 
+    @Test void productsReturnsEveryCatalogProductWithStableSku() throws Exception {
+        when(products.findAll()).thenReturn(List.of(
+                new Product("SKU-TEE", "Cotton T-Shirt", ProductType.APPAREL, false),
+                new Product("SKU-SHOES", "Running Shoes", ProductType.APPAREL, false),
+                new Product("SKU-MOISTURIZER", "Daily Moisturizer", ProductType.PERSONAL_CARE, false)
+        ));
+
+        mvc.perform(get("/api/products"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$", org.hamcrest.Matchers.hasSize(3)))
+                .andExpect(jsonPath("$[0].sku").value("SKU-TEE"))
+                .andExpect(jsonPath("$[0].name").value("Cotton T-Shirt"));
+
+        verify(products).findAll();
+    }
+
     @Test void missingOrderMapsTo404() throws Exception {
         when(orders.findByOrderNumber("ORD-UNKNOWN")).thenReturn(Optional.empty());
         mvc.perform(get("/api/orders/ORD-UNKNOWN"))

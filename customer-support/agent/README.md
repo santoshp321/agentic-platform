@@ -54,6 +54,10 @@ Start the React application separately from `customer-support/frontend` using `n
 
 The Langfuse integration uses background batched export with a two-second exporter timeout. See [What to expect in a Langfuse trace](#what-to-expect-in-a-langfuse-trace) for the fields and their diagnostic purpose. In development only, the root observation includes redacted user-message and assistant-answer text. Raw generation context, order identifiers, tool arguments/results, and exception messages remain masked in every environment. This is agent execution tracing; it does not collect host CPU/memory, API health, request rates, or infrastructure metrics. Uvicorn logs remain the local path for detailed exception diagnosis.
 
+At API startup, a background task reads the complete Spring `GET /api/products` catalog and synchronizes the product-only Chroma collection. Startup does not wait for embeddings. Until the initial sync completes successfully, product-description lookups fail safely and ask the customer to retry; explicit order-number, positional, and saved-selection requests remain available. Check progress at `GET /products/index`. Retry a failed or partial sync with `POST /products/index/sync`; use `POST /products/index/sync?rebuild=true` to re-embed the full catalog and reconcile deletions. The backend catalog is authoritative; run a sync after catalog changes because Spring currently emits no product change events. The sync status lists products still unindexed or whose indexing failed.
+
+Semantic product resolution uses the planner only to extract the customer's product words. Python embeds those words, queries the `product_catalog` collection, applies a similarity threshold and top-candidate margin, then intersects candidate SKUs with the ten most recent orders returned by Spring. It never indexes orders and never accepts an LLM-generated SKU/order number. If no matching order appears in that ten-order window, the answer says so without claiming the customer has never purchased the product. If multiple products remain plausible, it asks which product the customer meant; multiple matching orders are returned as verified choices for clarification.
+
 `OTEL_SERVICE_NAME` identifies the emitting application in OpenTelemetry resource metadata; use a stable value such as `customer-support-agent` and separate deployment environments with `LANGFUSE_ENVIRONMENT` (for example `development`, `staging`, or `production`). `LANGFUSE_RELEASE` can identify the deployed application revision.
 
 Configuration can be overridden with environment variables:
@@ -77,6 +81,12 @@ Configuration can be overridden with environment variables:
 | `AGENT_CHECKPOINT_PATH` | `data/agent-checkpoints.sqlite` | SQLite LangGraph checkpoint file |
 | `POLICY_INDEX_PATH` | `data/chroma` | Local Chroma index |
 | `POLICY_DOCUMENT_PATH` | repository `docs/policies/return-policy.docx` | Policy source used for stale-index checks |
+| `OLLAMA_EMBEDDING_MODEL` | `nomic-embed-text:v1.5` | Embedding model used by policy retrieval and product catalog indexing/search |
+| `OLLAMA_EMBEDDING_TIMEOUT_SECONDS` | `30` | Per-request timeout for embedding calls |
+| `PRODUCT_INDEX_PATH` | `data/chroma` | Chroma persistence directory for the separate `product_catalog` collection |
+| `PRODUCT_MATCH_MIN_SCORE` | `0.55` | Minimum cosine similarity required to retain a product candidate; initial heuristic to evaluate with live data |
+| `PRODUCT_MATCH_SCORE_MARGIN` | `0.08` | If owned top product candidates are within this score gap, request clarification |
+| `PRODUCT_SEARCH_LIMIT` | `5` | Maximum product candidates returned by Chroma |
 
 ## What to expect in a Langfuse trace
 
@@ -92,6 +102,8 @@ Each chat turn that reaches the chat handler creates a root **AGENT** observatio
 | `ChatOllama` **GENERATION** observation | Configured model name and token usage when Ollama reports it; prompt and response are masked | Shows model/token activity and generation duration without sending full messages. |
 | `assistant`, `route`, `langgraph-workflow` observations | Step names and duration; payloads are masked | Shows whether time was spent in the model/assistant path and the overall graph. Tool names requested/executed are summarized on the root. |
 | `retrieve-return-policy` **RETRIEVER** observation | Chunk count, section titles, document hashes | Shows whether policy evidence was retrieved and which policy version/sections were used, without recording the query or passage text. |
+| `product-query-embedding`, `product-chroma-query`, `product-candidate-retrieval` spans | Stage durations, candidate counts, safe similarity scores, configured threshold | Separates embedding latency from Chroma search and score filtering without recording product text or IDs. |
+| `semantic-order-resolution`, `semantic-resolution-total`, `product-catalog-backfill` spans | Order-resolution outcome/counts and total semantic timing; backfill discovered/indexed/updated/failed/deleted counts | Shows how semantic candidates were verified against Spring data and whether the derived index is ready. |
 
 `workflowOutcome` can report completion, tool/model errors, human support, or an internal workflow failure. If one independent task fails, the agent keeps successful results from other tasks and states what it could not confirm with a retry/support next step. On graph exceptions, the root records an internal-workflow category; the exception message stays in local Uvicorn logs. Empty `toolRequests` and `toolExecutions` mean the current turn did not request or execute a tool. They do not establish that the answer was correct; deterministic evaluation covers correctness.
 
@@ -101,9 +113,9 @@ Full model-generation context and output remain masked in every environment. Too
 
 Requests rejected before the chat handler (such as invalid request JSON) and failures that occur before the root observation starts are not represented in Langfuse. Use application/Uvicorn logs for those cases and for detailed exception messages. Langfuse is not host, API-health, request-rate, or infrastructure monitoring.
 
-The agent exposes `GET /health` and `POST /agent/chat`. `/health` confirms that FastAPI is running; it does not check Ollama, Spring Boot, or Chroma availability. Unexpected graph failures are logged with a traceback in the Uvicorn terminal. If checkpointed current-turn evidence is available, the API returns a composed partial response and identifies that the workflow stopped; otherwise it returns an internal-workflow limitation. It has no authentication and is intended for local development only. Its registered business tools use fixed Spring GET routes; they do not provide a security boundary against compromised Python application code.
+The agent exposes `GET /health`, `GET /products/index`, `POST /products/index/sync`, and `POST /agent/chat`. `/health` confirms that FastAPI is running; it does not check Ollama, Spring Boot, or Chroma availability. The product-index status route reports whether the background backfill is pending, running, ready, partial, or failed, including discovered/indexed/failed/deleted counts and unindexed/failed SKUs. Unexpected graph failures are logged with a traceback in the Uvicorn terminal. If checkpointed current-turn evidence is available, the API returns a composed partial response and identifies that the workflow stopped; otherwise it returns an internal-workflow limitation. It has no authentication and is intended for local development only. Its registered business tools use fixed Spring GET routes; they do not provide a security boundary against compromised Python application code.
 
-The local Chroma database is created under `data/chroma/` and is not committed. Ingestion is explicit; starting a future service will not silently re-index the document. Retrieval checks the current DOCX hash and asks for re-ingestion if the policy changed.
+The local Chroma database is created under `data/chroma/` and is not committed. Policy ingestion remains explicit; product catalog backfill runs automatically at agent startup and can be retried/rebuilt through the product-index endpoints. Policy retrieval checks the current DOCX hash and asks for re-ingestion if the policy changed. The product catalog is reconciled on startup or explicit sync; with no backend change events, a product update or deletion is reflected after the next sync.
 
 ## Tests
 

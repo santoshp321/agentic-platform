@@ -46,8 +46,14 @@ class SupportApiClient:
     def get_order(self, order_number: str) -> dict[str, Any]:
         return self._get_json(f"/orders/{quote(order_number, safe='')}")
 
-    def get_recent_orders(self) -> list[dict[str, Any]]:
-        return self._get_json("/orders/recent", params={"limit": 3})
+    def get_recent_orders(self, limit: int = 3) -> list[dict[str, Any]]:
+        if not 1 <= limit <= 10:
+            raise ValueError("recent-order limit must be between 1 and 10")
+        return self._get_json("/orders/recent", params={"limit": limit})
+
+    def get_products(self) -> list[dict[str, Any]]:
+        """Retrieve the complete, unpaginated product catalog from Spring Boot."""
+        return self._get_json("/products")
 
     def check_return_eligibility(self, order_number: str) -> dict[str, Any]:
         return self._get_json(f"/orders/{quote(order_number, safe='')}/return-eligibility")
@@ -84,9 +90,9 @@ def build_tools(
         return _read_tool_result(lambda: support.get_order(orderNumber))
 
     @tool
-    def get_recent_orders() -> str:
-        """Retrieve exactly the three most recently created orders for the single demo customer."""
-        return _read_tool_result(support.get_recent_orders)
+    def get_recent_orders(limit: int = 3) -> str:
+        """Retrieve recent orders for the single demo customer, up to ten in backend order."""
+        return _read_tool_result(lambda: support.get_recent_orders(limit))
 
     @tool
     def check_return_eligibility(orderNumber: str) -> str:

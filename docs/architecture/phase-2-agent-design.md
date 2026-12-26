@@ -1,6 +1,6 @@
 # Phase 2 — Customer Support AI Agent Design (Proposed)
 
-**Status:** Approved design. Iterations 2.1, 2.3, and 2.4 implementation are complete; 2.2 selected-order interaction verification remains pending; 2.4.1 tracing is complete. Iteration 2.5 checkpoints 1–4 are implemented and the latest Python suite reports 76 passed, 1 skipped. Explicit-ID and product-name status checks passed locally, and safe trace summaries confirmed successful read calls. Positive policy/citation UI checks remain blocked by the unavailable local Ollama runtime. 2.5 remains incomplete.
+**Status:** Approved design. Iterations 2.1, 2.3, and 2.4 implementation are complete; 2.2 selected-order interaction verification remains pending; 2.4.1 tracing is complete. Earlier 2.5 checkpoints 1–4 are implemented. Phase 2.5.3 semantic product resolution is implemented with automatic catalog backfill, a product-only Chroma collection, deterministic SKU-to-order verification, and safe clarification. The latest Python suite reports 121 passed, 1 skipped; backend tests report 14 passed. A follow-up trace exposed confusion between “ordered recently” and “latest order”; planner instructions and safe plan-classification diagnostics have been tightened, with live confirmation pending. Explicit-ID and prior product-name status checks passed locally. Live semantic retrieval/latency acceptance and positive policy/citation UI checks also remain pending because this run did not verify the local Ollama/Spring services. The overall Phase 2 review remains incomplete.
 
 This design uses the Phase 1 repository, APIs, domain model, lifecycle rules, and policy as the source of truth. Phase 2 adds an advisory agent; it does not change Phase 1 business rules or grant the agent authority to perform business writes.
 
@@ -87,7 +87,7 @@ Implement the requested endpoint:
 GET /api/orders/recent?limit=3
 ```
 
-Spring sorts newest first and applies the limit in the database/application query. Deterministic ordering is `createdAt DESC`, then order ID descending. The endpoint defaults to 3 and caps the requested limit at 10. The frontend and agent request 3.
+Spring sorts newest first and applies the limit in the database/application query. Deterministic ordering is `createdAt DESC`, then order ID descending. The endpoint defaults to 3 and caps the requested limit at 10. The frontend requests 3 for its visible list. The agent uses 10 for ordinal positions and semantic product verification, and retains the default of 3 for unspecified recent-order requests.
 
 The recent-order response should be a compact array of summaries:
 
@@ -127,7 +127,7 @@ Tool schemas are interface contracts, separate from model instructions. Only the
 
 - **Purpose/use:** Resolve “my recent orders,” or offer candidates when order intent is clear but no order is selected.
 - **Endpoint:** `GET /api/orders/recent?limit=3` (implemented in iteration 2.2).
-- **Arguments:** None. The agent tool always requests `limit=3`; the model cannot increase or vary the result size.
+- **Arguments:** No customer/model-provided argument. The agent requests 10 for product/ordinal resolution and 3 otherwise; Spring caps the response at 10.
 - **Response:** Array of the compact summaries above, newest first; empty array is valid.
 - **Errors:** 400 invalid limit; 5xx/network failure.
 - **Read-only:** Yes.
@@ -158,6 +158,12 @@ Tool schemas are interface contracts, separate from model instructions. Only the
 Do not give the agent a generic HTTP tool, a shell, browser, direct database connection, or Spring write client. Bind only fixed typed GET functions as graph tools and test the registry for its allowed tool names/methods. User requests to perform a write are refused with a recommendation to use the normal support UI/human process. Model instructions reinforce this boundary but are not the sole control.
 
 The current local unauthenticated Spring app exposes write routes on the same port. A typed client/tool registry constrains what the model can invoke, but is not a network security boundary against compromised agent application code. A proxy or facade could provide a stronger boundary, but is intentionally out of scope for this learning project.
+
+### Semantic product references (Phase 2.5.3)
+
+The request planner extracts product words as text. Python embeds the text with Ollama `nomic-embed-text:v1.5`, searches the separate persistent Chroma `product_catalog` collection, applies a minimum-similarity threshold and a top-candidate margin, then intersects stable catalog SKUs with up to ten fresh Spring recent-order records. Only a verified order number can proceed to `get_order`. Orders are not vectorized. An explicit order number bypasses product search, and current explicit/product/positional references take precedence over saved context.
+
+The index is a derived cache of the unpaginated Spring `GET /api/products` source. FastAPI starts full synchronization in a background worker at startup and exposes status/retry/rebuild routes. Because Spring does not emit product update/deletion events, the index is reconciled at startup or explicit sync. Product resolution is disabled while sync is incomplete or partial. Similar product candidates and repeated orders produce clarification. Absence in the ten-order response is described as a recent-history window limitation, not proof of no lifetime purchase. Implementation and live-verification status are maintained in [Phase 2.5.3](../phases/phase-2.5.3-semantic-product-resolution.md).
 
 ## 7. Hybrid eligibility reasoning
 
@@ -311,7 +317,7 @@ Evaluation asks whether the agent did the right thing; observability shows what 
 
 ## 15. Approved decisions
 
-1. **Recent-order limit:** Default to 3, enforce a maximum of 10, and have both UI and agent request 3.
+1. **Recent-order limit:** The Spring API defaults to 3 and enforces a maximum of 10. The UI requests 3 for its visible list; the agent now requests 10 for positional and semantic product-to-order resolution.
 2. **Read-only enforcement:** Register only fixed typed GET tools. This limits what the agent can invoke through its tool registry, but is not a security boundary against compromised agent application code. Do not add a proxy or facade in this phase.
 3. **Langfuse:** Use Langfuse Cloud Hobby in the US region. Traces and evaluation data are sent to the hosted service; minimize or use synthetic data.
 4. **Conversation state:** Use a local SQLite LangGraph checkpointer, separate from PostgreSQL business persistence.

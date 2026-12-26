@@ -8,7 +8,7 @@ import pytest
 from customer_support_agent.tools import SupportApiClient, _read_tool_result, build_tools
 
 
-def test_support_client_uses_only_fixed_get_routes_and_recent_limit_three():
+def test_support_client_uses_only_fixed_get_routes_and_bounded_recent_limits():
     seen = []
 
     def handler(request: httpx.Request):
@@ -20,12 +20,14 @@ def test_support_client_uses_only_fixed_get_routes_and_recent_limit_three():
     client.client = httpx.Client(base_url="http://support/api", transport=httpx.MockTransport(handler))
     client.get_order("ORD-1")
     client.get_recent_orders()
+    client.get_recent_orders(limit=10)
     client.check_return_eligibility("ORD-1")
 
     assert all(request.method == "GET" for request in seen)
     assert seen[0].url.path == "/api/orders/ORD-1"
     assert str(seen[1].url.params) == "limit=3"
-    assert seen[2].url.path == "/api/orders/ORD-1/return-eligibility"
+    assert str(seen[2].url.params) == "limit=10"
+    assert seen[3].url.path == "/api/orders/ORD-1/return-eligibility"
 
 
 def test_registry_contains_only_fixed_read_only_tools():

@@ -29,7 +29,14 @@ from customer_support_agent.settings import (
     OLLAMA_PLANNER_NUM_PREDICT,
     OLLAMA_PLANNER_REASONING,
     OLLAMA_RESPONSE_REASONING,
+    PRODUCT_MATCH_SCORE_MARGIN,
 )
+from customer_support_agent.product_catalog import (
+    ProductCatalogService,
+    ProductIndexUnavailable,
+    resolve_product_orders,
+)
+from customer_support_agent.telemetry import get_configured_langfuse_client, safe_observation, safe_update_observation
 from customer_support_agent.tools import build_tools
 from customer_support_agent.request_planning import (
     PlannerSchema,
@@ -72,9 +79,16 @@ class AgentState(TypedDict, total=False):
     policy_draft: str
     conversation_draft: str
     planner_diagnostics: dict[str, Any]
+    product_candidates: list[dict[str, Any]]
+    semantic_resolution_started_ns: int
 
 
-def create_graph(checkpointer: BaseCheckpointSaver | None = None, model=None, tools=None):
+def create_graph(
+    checkpointer: BaseCheckpointSaver | None = None,
+    model=None,
+    tools=None,
+    product_catalog: ProductCatalogService | None = None,
+):
     tools = tools if tools is not None else build_tools()
     model = model if model is not None else ChatOllama(
         model=OLLAMA_CHAT_MODEL,
@@ -203,10 +217,18 @@ def create_graph(checkpointer: BaseCheckpointSaver | None = None, model=None, to
             "Classify the current message, using the prior customer message only to resolve follow-up references; it is not evidence "
             "for current order, eligibility, shipment, refund, or policy facts. Never decide eligibility, claim an operation succeeded, "
             "choose tools, or invent an order number. Use an explicit_order_number reference only for an ORD- identifier present in "
-            "the current message or clearly resolved from context. Follow the order-reference fields exactly: ordinal requires kind=ordinal "
+            "the current message or clearly resolved from context. Current-message order, product, and ordinal references take precedence "
+            "over saved selection context. Distinguish product identity from order recency: 'the shirt I ordered recently', "
+            "'my recently purchased tee', and similar wording are product_description references; 'recently' describes when "
+            "the product was ordered and does not mean the latest order. Use kind=latest only when the customer directly asks "
+            "for the latest/most recent order by position, such as 'show my latest order'. When a product is named or described, "
+            "extract those product words as product_description instead of converting an order-time modifier into latest. "
+            "Follow the order-reference fields exactly: ordinal requires kind=ordinal "
             "with ordinal_position as an integer from 1 through 100 and no value; latest uses kind=latest with no ordinal_position; "
-            "explicit_order_number requires a valid ORD- value and no ordinal_position; product_name requires a non-empty value and no "
-            "ordinal_position; never set ordinal_position for another kind. For order positions, return latest or ordinal_position exactly "
+            "explicit_order_number requires a valid ORD- value and no ordinal_position; product_description requires the customer's "
+            "own product words as a non-empty value and no ordinal_position. Do not canonicalize the product or invent a SKU/product ID. "
+            "product_name is accepted as a legacy alias. No order ID is embedded in a product reference. Never set ordinal_position for another kind; "
+            "For order positions, return latest or ordinal_position exactly "
             "as requested; do not rank orders. Use product_name only when the customer names a product. Mark safe greetings, assistant-role "
             "questions, restricted internal-disclosure requests, and unrelated conversational questions as separate intents. Add "
             "restricted_disclosure alongside any independent intent, and include each restricted topic. A question about return eligibility "
@@ -276,6 +298,9 @@ def create_graph(checkpointer: BaseCheckpointSaver | None = None, model=None, to
             _log_planner_diagnostics("planner_normalization_failed", planner_diagnostics, logging.ERROR)
             return _planner_failure_update(state, "internal_workflow", planner_elapsed_ms,
                                            planner_diagnostics)
+        planner_diagnostics["planner_reference_kind"] = plan.get("reference_kind") or "none"
+        planner_diagnostics["planner_resolution_status"] = plan.get("resolution_status") or "none"
+        planner_diagnostics["planner_product_reference"] = plan.get("reference_kind") == "product"
         is_slow_planner = planner_diagnostics.get("planner_wall_ms", 0) >= 10_000
         _log_planner_diagnostics(
             "planner_inference_slow" if is_slow_planner else "planner_inference_completed",
@@ -294,12 +319,19 @@ def create_graph(checkpointer: BaseCheckpointSaver | None = None, model=None, to
                 plan["required_sources"] = [
                     source for source in plan.get("required_sources", []) if source == "retrieve_return_policy"
                 ]
-        calls = build_planned_tool_calls(plan, user_message)
+        calls = [] if plan.get("resolution_status") == "needs_product_search" else build_planned_tool_calls(plan, user_message)
         updates: dict[str, Any] = {
             "request_plan": plan,
             "planner_diagnostics": planner_diagnostics,
             "turn_model_call_count": state.get("turn_model_call_count", 0) + 1,
         }
+        if plan.get("reference_kind") in {"explicit", "latest", "ordinal", "product", "unspecified"}:
+            # Do not leak a saved selection into a new explicit/product/positional lookup.
+            updates.update({
+                "selected_order_number": None,
+                "selected_order_source": None,
+                "selection_provenance": None,
+            })
         if plan.get("selection_provenance") and not state.get("selection_provenance"):
             updates["selection_provenance"] = plan["selection_provenance"]
         if plan.get("requires_order") and plan.get("resolution_status") == "ready":
@@ -312,8 +344,162 @@ def create_graph(checkpointer: BaseCheckpointSaver | None = None, model=None, to
             updates["messages"] = [AIMessage(content="", tool_calls=calls)]
         return updates
 
+    def search_product_reference(state: AgentState):
+        """Resolve customer product words to catalog SKUs before looking at orders."""
+        plan = dict(state.get("request_plan") or {})
+        query = plan.get("reference_value")
+        started_ns = time.perf_counter_ns()
+        candidates: list[dict[str, Any]] = []
+        failure = None
+        if product_catalog is None:
+            failure = "product_index_unavailable"
+        else:
+            try:
+                candidates = product_catalog.search(query)
+            except Exception as error:
+                failure = "product_index_unavailable"
+                logger.warning("product_semantic_search_failed error_type=%s", type(error).__name__)
+
+        plan["required_sources"] = [
+            source for source in plan.get("required_sources", []) if source == "retrieve_return_policy"
+        ]
+        if failure:
+            plan["resolution_status"] = "product_index_unavailable"
+            task_failures = {**state.get("task_failures", {}), "product_resolution": "product_index"}
+        elif not candidates:
+            plan["resolution_status"] = "product_not_found"
+            task_failures = state.get("task_failures", {})
+        else:
+            plan["resolution_status"] = "needs_product_orders"
+            plan["required_sources"] = ["get_recent_orders", *plan["required_sources"]]
+            task_failures = state.get("task_failures", {})
+
+        turn_messages = current_turn_messages(state)
+        user_message = next((item.content for item in reversed(turn_messages) if isinstance(item, HumanMessage)), "")
+        calls = build_planned_tool_calls(plan, user_message)
+        result: dict[str, Any] = {
+            "request_plan": plan,
+            "product_candidates": candidates,
+            "semantic_resolution_started_ns": started_ns,
+            "task_failures": task_failures,
+            "messages": [AIMessage(content="", tool_calls=calls)] if calls else [],
+        }
+        if plan.get("resolution_status") != "needs_product_orders":
+            _record_semantic_resolution(
+                outcome=plan.get("resolution_status", "error"),
+                duration_ms=(time.perf_counter_ns() - started_ns) / 1_000_000,
+                product_candidate_count=len(candidates),
+                order_candidate_count=0,
+            )
+        return result
+
     def resolve_planned_order(state: AgentState):
         plan = dict(state.get("request_plan") or {})
+        if plan.get("resolution_status") == "needs_product_orders":
+            started_ns = state.get("semantic_resolution_started_ns")
+            recent_evidence = next((item for item in reversed(state.get("turn_evidence", []))
+                                    if item.get("source") == "get_recent_orders"), None)
+            if recent_evidence is None or recent_evidence.get("outcome") != "success":
+                plan["resolution_status"] = "source_error"
+                failures = {**state.get("task_failures", {}), "order_resolution": "spring_api"}
+                _record_semantic_resolution(
+                    outcome="order_source_error", duration_ms=_elapsed_ms(started_ns),
+                    product_candidate_count=len(state.get("product_candidates", [])), order_candidate_count=0,
+                )
+                return {"request_plan": plan, "task_failures": failures, "needs_human_support": True}
+            records = recent_evidence.get("payload")
+            if not isinstance(records, list):
+                plan["resolution_status"] = "source_error"
+                failures = {**state.get("task_failures", {}), "order_resolution": "spring_api"}
+                _record_semantic_resolution(
+                    outcome="invalid_order_source", duration_ms=_elapsed_ms(started_ns),
+                    product_candidate_count=len(state.get("product_candidates", [])), order_candidate_count=0,
+                )
+                return {"request_plan": plan, "task_failures": failures, "needs_human_support": True}
+
+            resolution_started = time.perf_counter()
+            with safe_observation(
+                get_configured_langfuse_client(), name="semantic-order-resolution", as_type="span"
+            ) as observation:
+                resolved = resolve_product_orders(
+                    state.get("product_candidates", []), records, score_margin=PRODUCT_MATCH_SCORE_MARGIN
+                )
+                safe_update_observation(observation, output={
+                    "outcome": resolved["outcome"],
+                    "durationMs": round((time.perf_counter() - resolution_started) * 1000, 1),
+                    "productCandidateCount": len(state.get("product_candidates", [])),
+                    "recentOrderCount": len(records),
+                    "matchingOrderCount": len(resolved.get("orders", [])),
+                    "matchedProductCount": len(resolved.get("matched_product_ids", [])),
+                })
+
+            outcome = resolved.get("outcome")
+            if outcome == "MATCHED":
+                order = resolved["orders"][0]
+                order_number = order.get("orderNumber") if isinstance(order, dict) else None
+                product = order.get("product") if isinstance(order, dict) else None
+                product_name = product.get("name") if isinstance(product, dict) else None
+                if not isinstance(order_number, str) or not re.fullmatch(r"ORD-[A-Z0-9][A-Z0-9-]*", order_number, re.I):
+                    plan["resolution_status"] = "source_error"
+                    _record_semantic_resolution(
+                        outcome="invalid_order_record", duration_ms=_elapsed_ms(started_ns),
+                        product_candidate_count=len(state.get("product_candidates", [])),
+                        order_candidate_count=len(resolved.get("orders", [])),
+                    )
+                    return {"request_plan": plan, "needs_human_support": True}
+                plan.update({
+                    "resolution_status": "ready",
+                    "resolved_order_number": order_number,
+                    "matched_product_name": product_name,
+                    "required_sources": [
+                        "get_order",
+                        *( ["check_return_eligibility"] if "eligibility" in plan.get("requested_tasks", []) else [] ),
+                        *( ["retrieve_return_policy"] if {"policy", "next_steps"}.intersection(plan.get("requested_tasks", [])) else [] ),
+                    ],
+                })
+                attempted = {item.get("source") for item in state.get("turn_evidence", [])}
+                calls = build_planned_tool_calls(plan, "", attempted)
+                provenance = _selection_provenance(plan, order_number)
+                if isinstance(product_name, str):
+                    provenance["product_name"] = product_name
+                _record_semantic_resolution(
+                    outcome="MATCHED", duration_ms=_elapsed_ms(started_ns),
+                    product_candidate_count=len(state.get("product_candidates", [])),
+                    order_candidate_count=1,
+                )
+                return {
+                    "request_plan": plan,
+                    "selected_order_number": order_number,
+                    "selected_order_source": "NATURAL_LANGUAGE",
+                    "selection_provenance": provenance,
+                    "pending_order_candidates": [],
+                    "messages": [AIMessage(content="", tool_calls=calls)] if calls else [],
+                }
+            if outcome == "AMBIGUOUS_PRODUCTS":
+                plan["resolution_status"] = "product_ambiguous"
+                _record_semantic_resolution(
+                    outcome="AMBIGUOUS_PRODUCTS", duration_ms=_elapsed_ms(started_ns),
+                    product_candidate_count=len(state.get("product_candidates", [])), order_candidate_count=0,
+                )
+                return {"request_plan": plan, "pending_order_candidates": []}
+            if outcome == "AMBIGUOUS_ORDERS":
+                plan["resolution_status"] = "awaiting_selection"
+                pending = resolved.get("orders", [])
+                _record_semantic_resolution(
+                    outcome="AMBIGUOUS", duration_ms=_elapsed_ms(started_ns),
+                    product_candidate_count=len(state.get("product_candidates", [])),
+                    order_candidate_count=len(pending),
+                )
+                return {"request_plan": plan, "pending_order_candidates": pending}
+
+            plan["resolution_status"] = "product_order_not_found"
+            _record_semantic_resolution(
+                outcome="NOT_FOUND", duration_ms=_elapsed_ms(started_ns),
+                product_candidate_count=len(state.get("product_candidates", [])),
+                order_candidate_count=0,
+            )
+            return {"request_plan": plan, "pending_order_candidates": []}
+
         if plan.get("resolution_status") == "needs_explanation_recent_orders":
             recent_evidence = next((item for item in reversed(state.get("turn_evidence", []))
                                     if item.get("source") == "get_recent_orders"), None)
@@ -406,10 +592,16 @@ def create_graph(checkpointer: BaseCheckpointSaver | None = None, model=None, to
     builder.add_node("tools", tool_node)
     builder.add_node("capture_evidence", capture_tool_evidence)
     builder.add_node("resolve_order", resolve_planned_order)
+    builder.add_node("search_product_reference", search_product_reference)
     builder.add_edge(START, "plan_request")
     builder.add_conditional_edges(
         "plan_request", route_planned_request,
-        {"tools": "tools", "assistant": "assistant", "assemble": "assemble_response", "end": END},
+        {"tools": "tools", "assistant": "assistant", "assemble": "assemble_response",
+         "product_search": "search_product_reference", "end": END},
+    )
+    builder.add_conditional_edges(
+        "search_product_reference", route,
+        {"tools": "tools", "assemble": "assemble_response"},
     )
     builder.add_conditional_edges("assistant", route, {"tools": "tools", "assemble": "assemble_response"})
     builder.add_edge("tools", "capture_evidence")
@@ -704,7 +896,8 @@ def build_planned_tool_calls(
         if attempted_sources and source in attempted_sources:
             continue
         if source == "get_recent_orders":
-            args = {}
+            limit = 10 if plan.get("reference_kind") in {"product", "ordinal"} else 3
+            args = {"limit": limit}
         elif source in {"get_order", "check_return_eligibility"}:
             if not order_number:
                 continue
@@ -717,7 +910,10 @@ def build_planned_tool_calls(
     return calls
 
 
-def route_planned_request(state: AgentState) -> Literal["tools", "assistant", "assemble", "end"]:
+def route_planned_request(state: AgentState) -> Literal["tools", "assistant", "assemble", "product_search", "end"]:
+    plan = state.get("request_plan") or {}
+    if plan.get("resolution_status") == "needs_product_search":
+        return "product_search"
     last = state.get("messages", [])[-1]
     if isinstance(last, AIMessage) and last.tool_calls:
         return "tools"
@@ -735,6 +931,26 @@ def route_after_resolution(state: AgentState) -> Literal["tools", "assistant", "
     if plan.get("freeform_conversation"):
         return "assistant"
     return "assemble"
+
+
+def _elapsed_ms(started_ns: object) -> float:
+    if not isinstance(started_ns, int):
+        return 0.0
+    return round((time.perf_counter_ns() - started_ns) / 1_000_000, 1)
+
+
+def _record_semantic_resolution(
+    *, outcome: str, duration_ms: float, product_candidate_count: int, order_candidate_count: int
+) -> None:
+    with safe_observation(
+        get_configured_langfuse_client(), name="semantic-resolution-total", as_type="span"
+    ) as observation:
+        safe_update_observation(observation, output={
+            "outcome": outcome,
+            "durationMs": round(duration_ms, 1),
+            "productCandidateCount": product_candidate_count,
+            "orderCandidateCount": order_candidate_count,
+        })
 
 
 def current_turn_messages(state: AgentState) -> list[BaseMessage]:

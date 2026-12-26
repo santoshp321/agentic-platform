@@ -14,7 +14,7 @@ from docx.text.paragraph import Paragraph
 from ollama import Client
 
 COLLECTION_NAME = "return_policy"
-EMBEDDING_MODEL = "nomic-embed-text:v1.5"
+EMBEDDING_MODEL = os.environ.get("OLLAMA_EMBEDDING_MODEL", "nomic-embed-text:v1.5")
 REPOSITORY_ROOT = Path(__file__).resolve().parents[4]
 DEFAULT_POLICY_PATH = REPOSITORY_ROOT / "docs/policies/return-policy.docx"
 DEFAULT_INDEX_PATH = Path(__file__).resolve().parents[2] / "data/chroma"
@@ -27,10 +27,11 @@ class EmbeddingProvider(Protocol):
 
 
 class OllamaEmbeddings:
-    def __init__(self, model_name: str = EMBEDDING_MODEL, host: str | None = None):
+    def __init__(self, model_name: str = EMBEDDING_MODEL, host: str | None = None,
+                 timeout: float = 30):
         self.model_name = model_name
         configured_host = host or os.environ.get("OLLAMA_HOST") or None
-        self.client = Client(host=configured_host)
+        self.client = Client(host=configured_host, timeout=timeout)
 
     def embed(self, texts: list[str]) -> list[list[float]]:
         response = self.client.embed(model=self.model_name, input=texts)

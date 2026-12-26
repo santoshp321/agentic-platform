@@ -79,8 +79,11 @@ def compose_planned_response(
 
     resolution_status = plan.get("resolution_status")
     unresolved_order = resolution_status in {
-        "needs_recent_orders", "no_orders", "position_unavailable", "awaiting_selection", "no_match", "source_error"
+        "needs_recent_orders", "no_orders", "position_unavailable", "awaiting_selection", "no_match", "source_error",
+        "needs_product_search", "product_not_found", "product_order_not_found", "product_index_unavailable", "product_ambiguous",
     }
+    if resolution_status in {"product_not_found", "product_order_not_found", "product_ambiguous"}:
+        needs_human_support = False
     if unresolved_order and order_tasks.intersection(tasks):
         resume_no_match = (
             "order_context_followup" in tasks
@@ -89,7 +92,7 @@ def compose_planned_response(
         )
         if not resume_no_match:
             parts.append(_order_resolution_message(plan, evidence))
-        needs_human_support = needs_human_support or resolution_status == "source_error"
+        needs_human_support = needs_human_support or resolution_status in {"source_error", "product_index_unavailable"}
 
     if "order_status" in tasks:
         order_number = order.get("orderNumber") if order else None
@@ -289,6 +292,17 @@ def compose_planned_response(
 
 def _order_resolution_message(plan: RequestPlan, evidence: list[dict]) -> str:
     status = plan.get("resolution_status")
+    if status == "product_not_found":
+        return "I couldn't find a sufficiently close product match in the current catalog. Please try the product's name or describe it another way."
+    if status == "product_order_not_found":
+        return (
+            "I found a possible catalog product, but no matching order in the ten most recent orders available here. "
+            "That doesn't confirm you have never ordered it. Please provide the order number or check your full order history."
+        )
+    if status == "product_ambiguous":
+        return "I found multiple similarly relevant products in the catalog. Which product name did you mean?"
+    if status == "product_index_unavailable":
+        return "I can't safely match that product right now because the product search index is unavailable or still syncing. Please try again shortly or contact customer support."
     if status == "source_error":
         kind = _source_error_kind(evidence, "get_recent_orders")
         if kind in {"spring_api_unavailable", "spring_api_failure", "unavailable"}:

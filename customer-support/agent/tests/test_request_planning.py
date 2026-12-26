@@ -65,15 +65,15 @@ def test_explicit_identifiers_are_format_validated_and_ui_context_is_only_fallba
     assert ui_selection["reference_kind"] == "ui"
 
 
-def test_product_reference_matches_only_retrieved_recent_order_names():
+def test_product_reference_is_text_for_semantic_resolution_and_does_not_select_a_recent_order():
     plan = normalized("order_details", order_reference=reference("product_name", value="T shirt"))
     resolved, candidates = resolve_recent_order_reference(plan, "", [
         recent_order("ORD-1", "Desk Lamp", "2026-12-24T00:00:00Z"),
         recent_order("ORD-2", "Cotton T-Shirt", "2026-12-23T00:00:00Z"),
     ])
 
-    assert resolved["resolved_order_number"] == "ORD-2"
-    assert resolved["reference_value"] == "Cotton T-Shirt"
+    assert resolved["resolution_status"] == "needs_product_search"
+    assert resolved["reference_value"] == "T shirt"
     assert candidates == []
 
 
@@ -86,8 +86,8 @@ def test_ambiguous_product_and_unreferenced_order_require_clarification():
     product_result, matches = resolve_recent_order_reference(product, "", records)
     unspecified_result, candidates = resolve_recent_order_reference(unspecified, "", records)
 
-    assert product_result["resolution_status"] == "awaiting_selection"
-    assert [item["orderNumber"] for item in matches] == ["ORD-1", "ORD-2"]
+    assert product_result["resolution_status"] == "needs_product_search"
+    assert matches == []
     assert unspecified_result["resolution_status"] == "awaiting_selection"
     assert candidates == records
 

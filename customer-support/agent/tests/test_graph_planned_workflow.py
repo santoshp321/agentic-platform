@@ -52,15 +52,15 @@ def _default_plans():
     }
 
 
-def _workflow(fail_source: str | None = None, fail_model: bool = False, plans=None):
+def _workflow(fail_source: str | None = None, fail_model: bool = False, plans=None, product_catalog=None):
     calls: list[str] = []
     orders = [
         {"orderNumber": "ORD-1", "createdAt": "2026-12-24T00:00:00Z", "status": "DELIVERED",
-         "quantity": 1, "product": {"name": "Desk Lamp"}},
+         "quantity": 1, "product": {"sku": "SKU-LAMP", "name": "Desk Lamp"}},
         {"orderNumber": "ORD-2", "createdAt": "2026-12-23T00:00:00Z", "status": "DELIVERED",
-         "quantity": 2, "product": {"name": "Daily Moisturizer"}},
+         "quantity": 2, "product": {"sku": "SKU-MOISTURIZER", "name": "Daily Moisturizer"}},
         {"orderNumber": "ORD-3", "createdAt": "2026-12-22T00:00:00Z", "status": "DELIVERED",
-         "quantity": 1, "product": {"name": "Cotton T-Shirt"}},
+         "quantity": 1, "product": {"sku": "SKU-TSHIRT", "name": "Cotton T-Shirt"}},
     ]
     policy = {"chunks": [{
         "chunkId": "chunk-1", "sectionTitle": "Return process",
@@ -75,8 +75,8 @@ def _workflow(fail_source: str | None = None, fail_model: bool = False, plans=No
         return json.dumps(payload)
 
     @tool
-    def get_recent_orders() -> str:
-        """Retrieve recent orders in backend order."""
+    def get_recent_orders(limit: int = 3) -> str:
+        """Retrieve up to ten recent orders in backend order."""
         return result("get_recent_orders", orders)
 
     @tool
@@ -102,7 +102,19 @@ def _workflow(fail_source: str | None = None, fail_model: bool = False, plans=No
         response=policy["chunks"][0]["text"],
         response_error=httpx.ConnectError("Ollama unavailable") if fail_model else None,
     )
-    graph = create_graph(model=model, tools=[get_recent_orders, get_order, check_return_eligibility, retrieve_return_policy])
+    class FakeProductCatalog:
+        def search(self, query):
+            normalized = str(query).casefold()
+            if "tee" in normalized or "shirt" in normalized:
+                return [{"product_id": "SKU-TSHIRT", "name": "Cotton T-Shirt", "score": 0.91}]
+            if "moisturizer" in normalized:
+                return [{"product_id": "SKU-MOISTURIZER", "name": "Daily Moisturizer", "score": 0.95}]
+            if "headphone" in normalized:
+                return [{"product_id": "SKU-HEADPHONES", "name": "Wireless Headphones", "score": 0.95}]
+            return []
+
+    graph = create_graph(model=model, tools=[get_recent_orders, get_order, check_return_eligibility, retrieve_return_policy],
+                         product_catalog=product_catalog or FakeProductCatalog())
     return graph, calls, orders, model
 
 
@@ -278,6 +290,127 @@ def test_product_order_details_and_return_interest_resolve_from_retrieved_orders
     assert calls == ["get_recent_orders", "get_order", "check_return_eligibility"]
     assert "product: Cotton T-Shirt" in answer
     assert "Return eligibility for Order ORD-3: eligible." in answer
+
+
+def test_tee_reference_uses_semantic_product_candidate_and_backend_order_sku():
+    query = "Show me my tee order."
+    plan = structured("order_details", order_reference=reference("product_description", value="tee"))
+    graph, calls, _, _ = _workflow(plans={query: plan})
+
+    result = _invoke(graph, query)
+
+    assert result["request_plan"]["resolved_order_number"] == "ORD-3"
+    assert calls == ["get_recent_orders", "get_order"]
+    assert "product: Cotton T-Shirt" in _answer(result)
+
+
+def test_product_mention_with_recently_modifier_is_planned_as_product_reference():
+    query = "can you give details about my shirt that i ordered recently? also tell me if i can return it?"
+    plan = structured("order_details", "eligibility",
+                      order_reference=reference("product_description", value="shirt"))
+    graph, calls, _, model = _workflow(plans={query: plan})
+
+    result = _invoke(graph, query, selected_order_number="ORD-2", selected_order_source="NATURAL_LANGUAGE")
+
+    assert result["planner_diagnostics"]["planner_reference_kind"] == "product"
+    assert result["planner_diagnostics"]["planner_resolution_status"] == "needs_product_search"
+    assert result["planner_diagnostics"]["planner_product_reference"] is True
+    assert result["request_plan"]["resolved_order_number"] == "ORD-3"
+    assert calls == ["get_recent_orders", "get_order", "check_return_eligibility"]
+    planner_prompt = model.planner_inputs[0][0].content
+    assert "'recently' describes when the product was ordered and does not mean the latest order" in planner_prompt
+
+
+def test_explicit_order_number_bypasses_semantic_product_search():
+    query = "Give me details for ORD-1."
+    plan = structured("order_details", order_reference=reference("explicit_order_number", value="ORD-1"))
+
+    class MustNotSearchCatalog:
+        def search(self, query):
+            raise AssertionError("explicit order numbers must bypass semantic product search")
+
+    graph, calls, _, _ = _workflow(plans={query: plan}, product_catalog=MustNotSearchCatalog())
+
+    result = _invoke(graph, query, selected_order_number="ORD-2", selected_order_source="NATURAL_LANGUAGE")
+
+    assert result["request_plan"]["resolved_order_number"] == "ORD-1"
+    assert calls == ["get_order"]
+    assert "Order ORD-1" in _answer(result)
+
+
+def test_saved_order_context_bypasses_semantic_product_search():
+    query = "Show me details for that order."
+    plan = structured("order_details", order_reference=reference("previous_selection"))
+
+    class MustNotSearchCatalog:
+        def search(self, query):
+            raise AssertionError("saved order context must bypass semantic product search")
+
+    graph, calls, _, _ = _workflow(plans={query: plan}, product_catalog=MustNotSearchCatalog())
+
+    result = _invoke(graph, query, selected_order_number="ORD-3", selected_order_source="NATURAL_LANGUAGE")
+
+    assert result["request_plan"]["resolved_order_number"] == "ORD-3"
+    assert calls == ["get_order"]
+    assert "Order ORD-3" in _answer(result)
+
+
+def test_product_without_catalog_match_does_not_read_orders_or_select_unrelated_order():
+    query = "Show me my mystery appliance order."
+    plan = structured("order_details", order_reference=reference("product_description", value="mystery appliance"))
+    graph, calls, _, _ = _workflow(plans={query: plan})
+
+    result = _invoke(graph, query)
+
+    assert result["request_plan"]["resolution_status"] == "product_not_found"
+    assert calls == []
+    assert "couldn't find a sufficiently close product match" in _answer(result)
+    assert "ORD-" not in _answer(result)
+
+
+def test_close_catalog_products_request_clarification_even_if_only_one_was_recently_ordered():
+    query = "Show me my tee order."
+    plan = structured("order_details", order_reference=reference("product_description", value="tee"))
+
+    class AmbiguousCatalog:
+        def search(self, query):
+            return [
+                {"product_id": "SKU-TSHIRT", "name": "Cotton T-Shirt", "score": 0.91},
+                {"product_id": "SKU-OTHER", "name": "Graphic Tee", "score": 0.86},
+            ]
+
+    graph, calls, _, _ = _workflow(plans={query: plan}, product_catalog=AmbiguousCatalog())
+
+    result = _invoke(graph, query)
+
+    assert result["request_plan"]["resolution_status"] == "product_ambiguous"
+    assert calls == ["get_recent_orders"]
+    assert result.get("selected_order_number") is None
+    assert "multiple similarly relevant products" in _answer(result)
+
+
+def test_unavailable_product_index_fails_closed_without_order_lookup():
+    query = "Show me my tee order."
+    model = stub_model({query: structured("order_details", order_reference=reference("product_description", value="tee"))})
+
+    class UnavailableCatalog:
+        def search(self, query):
+            raise RuntimeError("index syncing")
+
+    calls: list[str] = []
+
+    @tool
+    def get_recent_orders() -> str:
+        """Retrieve recent orders in backend order."""
+        calls.append("get_recent_orders")
+        return "[]"
+
+    graph = create_graph(model=model, tools=[get_recent_orders], product_catalog=UnavailableCatalog())
+    result = _invoke(graph, query)
+
+    assert result["request_plan"]["resolution_status"] == "product_index_unavailable"
+    assert calls == []
+    assert "product search index is unavailable" in _answer(result)
 
 
 def test_each_source_failure_preserves_independent_successes_and_identifies_next_step():

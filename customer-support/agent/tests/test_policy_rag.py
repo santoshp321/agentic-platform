@@ -54,7 +54,7 @@ def test_ollama_client_uses_configured_environment_host(monkeypatch: pytest.Monk
     with patch("customer_support_agent.policy_rag.Client") as client:
         OllamaEmbeddings()
 
-    client.assert_called_once_with(host="http://windows-host:11434")
+    client.assert_called_once_with(host="http://windows-host:11434", timeout=30)
 
 
 def test_ollama_client_uses_sdk_local_default_when_host_is_unset(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -63,7 +63,7 @@ def test_ollama_client_uses_sdk_local_default_when_host_is_unset(monkeypatch: py
     with patch("customer_support_agent.policy_rag.Client") as client:
         OllamaEmbeddings()
 
-    client.assert_called_once_with(host=None)
+    client.assert_called_once_with(host=None, timeout=30)
 
 
 def test_extracts_headings_prose_and_labelled_table_rows(policy_path: Path) -> None:

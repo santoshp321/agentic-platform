@@ -9,6 +9,7 @@ from typing import Literal
 from uuid import UUID, uuid4
 
 from fastapi import FastAPI
+from fastapi.responses import JSONResponse
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langgraph.checkpoint.sqlite import SqliteSaver
 from pydantic import BaseModel, ConfigDict, Field
@@ -20,6 +21,7 @@ from customer_support_agent.graph import (
     parse_policy_citations,
 )
 from customer_support_agent.responses import compose_planned_response
+from customer_support_agent.product_catalog import ProductCatalogService
 from customer_support_agent.settings import (
     AGENT_CHECKPOINT_PATH,
     OLLAMA_CHAT_MODEL,
@@ -105,13 +107,17 @@ def create_app(graph=None, checkpoint_path=AGENT_CHECKPOINT_PATH) -> FastAPI:
         connection = sqlite3.connect(str(checkpoint_path), check_same_thread=False)
         saver = SqliteSaver(connection)
         saver.setup()
-        app.state.graph = graph or create_graph(saver)
         app.state.langfuse_client, app.state.langfuse_handler = create_langfuse_tracing()
+        product_catalog = ProductCatalogService()
+        app.state.product_catalog = product_catalog
+        app.state.graph = graph or create_graph(saver, product_catalog=product_catalog)
+        product_catalog.start_background_sync()
         yield
         close_langfuse_tracing(
             getattr(app.state, "langfuse_client", None),
             getattr(app.state, "langfuse_handler", None),
         )
+        product_catalog.shutdown()
         connection.close()
 
     app = FastAPI(title="Customer Support Agent", version="0.1.0", lifespan=lifespan)
@@ -124,6 +130,19 @@ def create_app(graph=None, checkpoint_path=AGENT_CHECKPOINT_PATH) -> FastAPI:
     @app.get("/health")
     def health():
         return {"status": "UP"}
+
+    @app.get("/products/index")
+    def product_index_status():
+        service = getattr(app.state, "product_catalog", None)
+        return service.status() if service is not None else {"status": "not_started"}
+
+    @app.post("/products/index/sync")
+    def sync_product_index(rebuild: bool = False):
+        service = getattr(app.state, "product_catalog", None)
+        if service is None:
+            return JSONResponse(status_code=503, content={"status": "not_started"})
+        service.start_background_sync(rebuild=rebuild)
+        return JSONResponse(status_code=202, content=service.status())
 
     @app.post("/agent/chat", response_model=ChatResponse, response_model_by_alias=True)
     def chat(request: ChatRequest):
@@ -307,6 +326,8 @@ def _failure_categories(messages: list, task_failures: object) -> set[str]:
                 categories.add("planner_invalid_output")
             elif value == "internal_workflow":
                 categories.add("internal_workflow")
+            elif value == "product_index":
+                categories.add("product_index_unavailable")
     for message in messages:
         if not isinstance(message, ToolMessage):
             continue

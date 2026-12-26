@@ -12,7 +12,7 @@ IntentKind = Literal[
     "selection_explanation", "order_context_followup", "conversation", "unsupported_write",
 ]
 ReferenceKind = Literal[
-    "explicit_order_number", "latest", "ordinal", "product_name", "current_selection",
+    "explicit_order_number", "latest", "ordinal", "product_name", "product_description", "current_selection",
     "previous_selection", "unspecified",
 ]
 DisclosureTopic = Literal[
@@ -32,10 +32,15 @@ class PlannerSchema(BaseModel):
     class OrderReference(BaseModel):
         model_config = ConfigDict(extra="forbid", strict=True)
 
-        kind: ReferenceKind = Field(description="Reference type; choose ordinal for second/third/etc. order positions.")
+        kind: ReferenceKind = Field(
+            description=(
+                "Reference type. Use latest only when the customer asks for the latest/most-recent order by position. "
+                "Words like recently in 'the shirt I ordered recently' describe when a product was ordered, not its order position; use product_description."
+            )
+        )
         value: str | None = Field(
             default=None,
-            description="Required and non-empty for explicit_order_number and product_name; null or omitted otherwise.",
+            description="Required and non-empty for explicit_order_number, product_name, and product_description; null or omitted otherwise.",
         )
         ordinal_position: int | None = Field(
             default=None,
@@ -54,9 +59,9 @@ class PlannerSchema(BaseModel):
                     raise ValueError("ordinal reference requires ordinal_position")
                 if self.value is not None:
                     raise ValueError("ordinal reference does not accept value")
-            elif self.kind == "product_name":
+            elif self.kind in {"product_name", "product_description"}:
                 if not isinstance(self.value, str) or not self.value.strip():
-                    raise ValueError("product_name reference requires a non-empty value")
+                    raise ValueError("product references require a non-empty value")
             elif self.ordinal_position is not None:
                 raise ValueError("ordinal_position is only valid for ordinal references")
             return self
@@ -92,7 +97,8 @@ InternalReferenceKind = Literal[
 ]
 ResolutionStatus = Literal[
     "ready", "needs_recent_orders", "needs_explanation_recent_orders", "awaiting_selection",
-    "no_match", "no_orders", "position_unavailable", "source_error",
+    "no_match", "no_orders", "position_unavailable", "source_error", "needs_product_search", "needs_product_orders",
+    "product_not_found", "product_order_not_found", "product_index_unavailable", "product_ambiguous",
 ]
 class SelectionProvenance(TypedDict, total=False):
     """Workflow context explaining how an order reference was resolved."""
@@ -243,9 +249,9 @@ def plan_request(
     elif reference.kind == "ordinal":
         plan.update({"reference_kind": "ordinal", "ordinal_position": reference.ordinal_position,
                      "resolution_status": "needs_recent_orders"})
-    elif reference.kind == "product_name":
+    elif reference.kind in {"product_name", "product_description"}:
         plan.update({"reference_kind": "product", "reference_value": reference.value.strip() if reference.value else None,
-                     "product_reference_requested": True, "resolution_status": "needs_recent_orders"})
+                     "product_reference_requested": True, "resolution_status": "needs_product_search"})
     elif reference.kind in {"current_selection", "previous_selection"}:
         if selected_order_number:
             internal_kind = "ui" if reference.kind == "current_selection" else "context"
@@ -255,7 +261,9 @@ def plan_request(
             plan.update({"reference_kind": "unspecified", "resolution_status": "needs_recent_orders"})
 
     sources: list[str] = []
-    if plan.get("resolution_status") == "needs_recent_orders":
+    if plan.get("resolution_status") == "needs_product_search":
+        sources = []
+    elif plan.get("resolution_status") == "needs_recent_orders":
         sources.append("get_recent_orders")
     else:
         sources.append("get_order")
@@ -272,12 +280,21 @@ def _reference_identity(reference: PlannerSchema.OrderReference) -> tuple:
         return ("ordinal", reference.ordinal_position)
     if reference.kind == "latest":
         return ("ordinal", 1)
+    if reference.kind in {"product_name", "product_description"}:
+        return ("product_description", reference.value.casefold().strip() if reference.value else None)
     return (reference.kind, reference.value.casefold().strip() if reference.value else None)
 
 
 def resolve_recent_order_reference(plan: RequestPlan, message: str, records: object) -> tuple[RequestPlan, list[dict]]:
-    """Resolve ordinals by direct indexing into the backend's already-sorted response."""
+    """Resolve explicit and positional references from the backend's ordered response.
+
+    Natural-language product references are handled by ProductCatalogService before this
+    resolver; matching product names directly against orders would bypass semantic ranking.
+    """
     updated = dict(plan)
+    if plan.get("reference_kind") == "product":
+        updated["resolution_status"] = "needs_product_search"
+        return updated, []
     if not isinstance(records, list) or not records:
         updated["resolution_status"] = "no_orders"
         return updated, []
@@ -304,30 +321,8 @@ def resolve_recent_order_reference(plan: RequestPlan, message: str, records: obj
             updated["resolution_status"] = "position_unavailable"
             return updated, []
     else:
-        reference_value = plan.get("reference_value")
-        query_tokens = re.findall(r"[\w]+", reference_value.lower()) if isinstance(reference_value, str) else []
-
-        def product_matches(item: object) -> bool:
-            if not isinstance(item, dict) or not isinstance(item.get("product"), dict):
-                return False
-            name = item["product"].get("name")
-            if not isinstance(name, str):
-                return False
-            name_tokens = re.findall(r"[\w]+", name.lower())
-            if query_tokens:
-                return any(
-                    name_tokens[index:index + len(query_tokens)] == query_tokens
-                    for index in range(len(name_tokens) - len(query_tokens) + 1)
-                )
-            return False
-
-        matches = [item for item in records if product_matches(item)]
-        if not matches:
-            if kind == "product" or plan.get("product_reference_requested"):
-                updated["resolution_status"] = "no_match"
-                return updated, []
-            updated["resolution_status"] = "awaiting_selection"
-            return updated, records
+        updated["resolution_status"] = "awaiting_selection"
+        return updated, records
 
     if len(matches) > 1:
         updated["resolution_status"] = "awaiting_selection"
@@ -339,13 +334,10 @@ def resolve_recent_order_reference(plan: RequestPlan, message: str, records: obj
         return updated, []
     if backend_position is None:
         backend_position = next((index + 1 for index, item in enumerate(records) if item is matches[0]), None)
-    product = matches[0].get("product") if isinstance(matches[0], dict) else None
-    product_name = product.get("name") if isinstance(product, dict) else None
     updated.update({
         "resolved_order_number": selected,
         "resolution_status": "ready",
         "backend_position": backend_position,
-        **({"reference_value": product_name} if kind == "product" and isinstance(product_name, str) else {}),
         "required_sources": [
             "get_order",
             *( ["check_return_eligibility"] if "eligibility" in plan.get("requested_tasks", []) else []),
