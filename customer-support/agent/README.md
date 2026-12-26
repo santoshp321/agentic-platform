@@ -62,6 +62,7 @@ Configuration can be overridden with environment variables:
 | --- | --- | --- |
 | `OLLAMA_HOST` | Ollama SDK local default | Ollama endpoint for chat and embedding models; set to the Windows host IP from WSL |
 | `OLLAMA_CHAT_MODEL` | `qwen3.5:9b` | Shared local model for request planning and response generation; set `deepseek-r1:8b` to roll back |
+| `OLLAMA_NUM_CTX` | `8192` | Context length for Customer Support planner and response calls; sent as Ollama `options.num_ctx`, must be a positive integer |
 | `OLLAMA_PLANNER_NUM_PREDICT` | `512` | Maximum tokens for the planner call only; must be a positive integer |
 | `OLLAMA_PLANNER_REASONING` | `false` | Planner thinking mode: `false`, `true`, or `auto` (use the model default) |
 | `OLLAMA_RESPONSE_REASONING` | `false` | Response-generation thinking mode, configured independently: `false`, `true`, or `auto` |

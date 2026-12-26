@@ -25,6 +25,7 @@ from pydantic import ValidationError
 from customer_support_agent.settings import (
     OLLAMA_BASE_URL,
     OLLAMA_CHAT_MODEL,
+    OLLAMA_NUM_CTX,
     OLLAMA_PLANNER_NUM_PREDICT,
     OLLAMA_PLANNER_REASONING,
     OLLAMA_RESPONSE_REASONING,
@@ -79,6 +80,7 @@ def create_graph(checkpointer: BaseCheckpointSaver | None = None, model=None, to
         model=OLLAMA_CHAT_MODEL,
         base_url=OLLAMA_BASE_URL,
         temperature=0,
+        num_ctx=OLLAMA_NUM_CTX,
     )
     planner = _build_structured_planner(model)
     tool_node = ToolNode(tools, handle_tool_errors=True)
@@ -242,6 +244,7 @@ def create_graph(checkpointer: BaseCheckpointSaver | None = None, model=None, to
         planner_diagnostics = _planner_diagnostics(output, planner_elapsed_ms)
         planner_diagnostics.update(planner_timing)
         planner_diagnostics["planner_num_predict"] = OLLAMA_PLANNER_NUM_PREDICT
+        planner_diagnostics["planner_num_ctx"] = OLLAMA_NUM_CTX
         planner_diagnostics["planner_reasoning"] = OLLAMA_PLANNER_REASONING
         if isinstance(output, dict) and "raw" in output and "parsed" in output:
             if output.get("parsing_error") is not None or output.get("parsed") is None:

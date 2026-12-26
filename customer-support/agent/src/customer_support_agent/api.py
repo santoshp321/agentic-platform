@@ -23,6 +23,7 @@ from customer_support_agent.responses import compose_planned_response
 from customer_support_agent.settings import (
     AGENT_CHECKPOINT_PATH,
     OLLAMA_CHAT_MODEL,
+    OLLAMA_NUM_CTX,
     OLLAMA_PLANNER_REASONING,
     OLLAMA_RESPONSE_REASONING,
 )
@@ -179,6 +180,7 @@ def create_app(graph=None, checkpoint_path=AGENT_CHECKPOINT_PATH) -> FastAPI:
                 metadata={
                     "serviceName": os.environ.get("OTEL_SERVICE_NAME", DEFAULT_SERVICE_NAME),
                     "chatModel": OLLAMA_CHAT_MODEL,
+                    "ollamaNumCtx": OLLAMA_NUM_CTX,
                     "plannerThinking": OLLAMA_PLANNER_REASONING,
                     "responseThinking": OLLAMA_RESPONSE_REASONING,
                 },

@@ -1,0 +1,127 @@
+Update the existing documentation file `docs/phases/phase-2.5.2-model-migration.md`. Do not create a separate document.
+
+I want to extend this document with a gap analysis covering our recent investigation into local model inference performance and context-window configuration.
+
+### 1. Document the investigation and findings
+
+Add a clearly organized section documenting the performance investigation following the Qwen3.5 9B migration.
+
+Include:
+
+- Initial model: `qwen3.5:9b`, Q4_K_M.
+- GPU: NVIDIA RTX 5070, approximately 12 GB VRAM.
+- System RAM: 32 GB.
+- Initial Ollama context configuration: 262,144 tokens.
+- Initial GPU allocation: 56% GPU / 44% CPU.
+- Initial planner latency: approximately 5.8 seconds.
+- Initial token generation speed: approximately 18 tokens/second.
+
+Explain the problem we identified: the large configured context increased runtime memory requirements, preventing the entire model from fitting into available VRAM. Ollama consequently offloaded some model layers to CPU.
+
+Document the distinction between the model's maximum supported context length and the context length configured for a running instance:
+
+- `ollama show qwen3.5:9b` reports the model's supported context length.
+- `ollama ps` reports the context configured for the currently loaded instance.
+
+### 2. Document the change and why it works
+
+We reduced the Ollama context configuration from 262,144 to 8,192 tokens.
+
+After restarting the Ollama application and reloading the model, the following was observed:
+
+- Model size in memory: approximately 5.9 GB.
+- GPU allocation: 100%.
+- CPU allocation: 0%.
+- Configured context: 8,192 tokens.
+
+Explain the role of the KV cache and why a larger context configuration increases memory requirements.
+
+Explain how CPU offloading can introduce additional execution and data-transfer overhead during autoregressive token generation.
+
+Make it clear that we did not change the model or quantization. The improvement came from changing runtime configuration and enabling full GPU placement.
+
+Do not claim that CPU offloading is necessarily the only possible contributor to latency. Base conclusions on the actual measurements.
+
+### 3. Include the performance comparison
+
+Document the following measured results from the original and subsequent Langfuse traces.
+
+| Metric | Before | After |
+|---|---:|---:|
+| Planner latency | 5,817 ms | 1,315 ms |
+| Ollama total duration | 5,598 ms | 1,265 ms |
+| Prompt evaluation | 268 ms | 170 ms |
+| Token generation | 5,323 ms | 1,086 ms |
+| Generated tokens | 96 | 95 |
+| Generation speed | 18 tokens/sec | 87.45 tokens/sec |
+
+Calculate and document the approximate percentage reduction in planner latency and the increase in token generation speed.
+
+The newer trace is the one I will provide as `trace-H.json`. Use it as the source for the post-change measurements. Preserve the actual trace values rather than replacing them with rounded estimates where precision is available.
+
+The earlier trace is already part of our investigation history. Do not invent any additional measurements.
+
+### 4. Gap analysis and architectural implications
+
+Document the gap we identified:
+
+Context length was controlled through Ollama's global application configuration rather than being explicitly owned by each agent's inference configuration.
+
+This creates a configuration-management problem when multiple agents have different requirements.
+
+For example:
+- Customer Support currently works with an 8K context.
+- SRE may require a larger context for logs, traces, investigation history and incident context.
+
+Document the architectural distinction between:
+
+- Shared model identity and weights.
+- Agent-specific inference configuration.
+- Shared hardware and memory constraints.
+
+Explain that using the same model does not inherently require using the same context length or thinking configuration.
+
+Also document the production architecture consideration: multiple agents can share a model-serving deployment, but independent deployments or model routing may be preferable when workload isolation, scaling and latency guarantees become important.
+
+Do not present separate deployments as mandatory.
+
+### 5. Next steps: move context configuration into application code
+
+Document the proposed next step, but do not implement it yet.
+
+The objective is to make context length an application-level inference setting rather than relying on manually changing Ollama's global application configuration.
+
+Proposed direction:
+
+- Customer Support should define its own context length.
+- SRE should be able to define a different context length.
+- Model identity, context length, thinking mode and output-token limits should be independently configurable.
+- Context configuration should be passed explicitly through the inference integration where supported.
+- We must verify which Ollama API endpoint and LangChain integration are currently being used before deciding how to implement this.
+- We must consider Ollama model loading, context allocation and concurrent requests when evaluating multiple agent configurations.
+
+### 6. Immediate experiment before implementation
+
+I will manually change the context length through the Ollama UI and rerun the same agent flow.
+
+I want to observe whether changing the context setting affects:
+
+- Actual loaded context reported by `ollama ps`.
+- CPU/GPU allocation.
+- VRAM consumption.
+- Planner latency.
+- Token generation speed.
+
+Document this as a pending experiment, not a completed result.
+
+### Documentation requirements
+
+- Preserve the existing document's structure and relevant content.
+- Integrate the new investigation into the existing gap-analysis narrative.
+- Clearly distinguish observed evidence, technical explanation, architectural recommendations and pending experiments.
+- Reference `trace-H.json` as supporting evidence for the post-change measurements.
+- Do not duplicate existing sections unnecessarily.
+- Do not change application code or configuration as part of this task.
+- Update the phase index only if the existing documentation convention requires it.
+
+After completing the update, summarize the sections changed and identify anything that could not be verified from the available evidence.
