@@ -69,8 +69,12 @@ def compose_planned_response(
     needs_human_support = False
     order_tasks = {"order_details", "order_status", "shipment_status", "refund_status"}
     collection_requested = bool(plan.get("collection_requested"))
+    multi_product_requested = (
+        plan.get("reference_kind") == "products"
+        and isinstance(plan.get("multi_product_results"), list)
+    )
     order: dict[str, Any] | None = None
-    if not collection_requested and any(task in tasks for task in order_tasks):
+    if not collection_requested and not multi_product_requested and any(task in tasks for task in order_tasks):
         source_result = latest_evidence(evidence, "get_order")
         payload = source_result.get("payload") if source_result else None
         if isinstance(payload, dict):
@@ -105,7 +109,11 @@ def compose_planned_response(
         else:
             parts.append(_order_resolution_message(plan, evidence))
             needs_human_support = resolution_status in {"source_error", "product_index_unavailable"}
-    if not collection_requested and unresolved_order and order_tasks.intersection(tasks):
+    if multi_product_requested:
+        multi_parts, multi_needs_support = _multi_product_response(plan, tasks)
+        parts.extend(multi_parts)
+        needs_human_support = needs_human_support or multi_needs_support
+    if not collection_requested and not multi_product_requested and unresolved_order and order_tasks.intersection(tasks):
         resume_no_match = (
             "order_context_followup" in tasks
             and plan.get("followup_previous_reference")
@@ -115,7 +123,7 @@ def compose_planned_response(
             parts.append(_order_resolution_message(plan, evidence))
         needs_human_support = needs_human_support or resolution_status in {"source_error", "product_index_unavailable"}
 
-    if not collection_requested and "order_status" in tasks:
+    if not collection_requested and not multi_product_requested and "order_status" in tasks:
         order_number = order.get("orderNumber") if order else None
         status = order.get("status") if order else None
         if unresolved_order:
@@ -126,7 +134,7 @@ def compose_planned_response(
             parts.append(_missing_order_text(plan, evidence, "status"))
             needs_human_support = True
 
-    if not collection_requested and "order_details" in tasks:
+    if not collection_requested and not multi_product_requested and "order_details" in tasks:
         if unresolved_order:
             pass
         elif not order:
@@ -153,7 +161,7 @@ def compose_planned_response(
                 parts.append(_order_limitation("details"))
                 needs_human_support = True
 
-    if not collection_requested and "shipment_status" in tasks:
+    if not collection_requested and not multi_product_requested and "shipment_status" in tasks:
         order_number = order.get("orderNumber") if order else None
         shipment = order.get("shipment") if order and isinstance(order.get("shipment"), dict) else None
         if unresolved_order:
@@ -173,7 +181,7 @@ def compose_planned_response(
             parts.append(_order_limitation("shipment status"))
             needs_human_support = True
 
-    if not collection_requested and "refund_status" in tasks:
+    if not collection_requested and not multi_product_requested and "refund_status" in tasks:
         if unresolved_order:
             pass
         elif not order:
@@ -191,7 +199,7 @@ def compose_planned_response(
             else:
                 parts.append(f"Refund status for Order {order_number}: {refund['status'].replace('_', ' ').lower()}.")
 
-    if "eligibility" in tasks:
+    if "eligibility" in tasks and not multi_product_requested:
         if collection_requested:
             parts.append("I can check return eligibility for one specific order. Please choose an order number from the list.")
             needs_human_support = False
@@ -242,7 +250,7 @@ def compose_planned_response(
                 policy_answer = extractive_policy_answer(chunks[0])
             eligibility_result = latest_evidence(evidence, "check_return_eligibility")
             eligibility_payload = eligibility_result.get("payload") if eligibility_result else None
-            if "eligibility" in tasks and isinstance(eligibility_payload, dict) \
+            if not multi_product_requested and "eligibility" in tasks and isinstance(eligibility_payload, dict) \
                     and isinstance(eligibility_payload.get("eligible"), bool) \
                     and _policy_conflicts_with_eligibility(policy_answer, chunks, eligibility_payload):
                 parts.append(
@@ -315,6 +323,99 @@ def compose_planned_response(
         )
 
     return "\n\n".join(part for part in parts if part), needs_human_support
+
+
+def _multi_product_response(plan: RequestPlan, tasks: list[str]) -> tuple[list[str], bool]:
+    """Render each requested product independently, retaining partial supported results."""
+    parts: list[str] = []
+    needs_human_support = False
+    results = plan.get("multi_product_results", [])
+    for item in results:
+        if not isinstance(item, dict):
+            continue
+        reference = item.get("reference")
+        label = f'For “{reference}”: ' if isinstance(reference, str) and reference else "For that product: "
+        outcome = item.get("outcome")
+        if outcome == "MATCHED":
+            orders = item.get("orders", [])
+            if not isinstance(orders, list) or not orders:
+                parts.append(label + "I couldn't retrieve verified order details.")
+                needs_human_support = True
+                continue
+            for order in orders:
+                if not isinstance(order, dict):
+                    continue
+                details: list[str] = []
+                number = order.get("orderNumber")
+                product = order.get("product") if isinstance(order.get("product"), dict) else {}
+                if isinstance(number, str):
+                    details.append(f"Order {number}")
+                if isinstance(product.get("name"), str):
+                    details.append(f"product: {product['name']}")
+                quantity = order.get("quantity")
+                if isinstance(quantity, int):
+                    details.append(f"quantity: {quantity}")
+                status = order.get("status")
+                if isinstance(status, str):
+                    details.append(f"status: {status.replace('_', ' ').lower()}")
+                if details:
+                    parts.append(label + "; ".join(details) + ".")
+                else:
+                    parts.append(label + "I couldn't retrieve verified order details.")
+                    needs_human_support = True
+                if "eligibility" in tasks:
+                    eligibility = order.get("returnEligibility")
+                    if isinstance(eligibility, dict) and isinstance(eligibility.get("eligible"), bool):
+                        verdict = "eligible" if eligibility["eligible"] else "not eligible"
+                        sentence = f"Return eligibility for Order {number}: {verdict}." if number else f"Return eligibility: {verdict}."
+                        message = eligibility.get("message")
+                        if isinstance(message, str) and message.strip():
+                            sentence += f" {message.strip()}"
+                        deadline = eligibility.get("deadline")
+                        if isinstance(deadline, str) and deadline:
+                            sentence += f" Deadline: {deadline}."
+                        parts.append(sentence)
+                    else:
+                        parts.append(f"I couldn't verify return eligibility for Order {number or ''}. Please try again or contact customer support.")
+                        needs_human_support = True
+                if "shipment_status" in tasks:
+                    shipment = order.get("shipment")
+                    if isinstance(shipment, dict) and isinstance(shipment.get("status"), str):
+                        parts.append(f"Shipment status for Order {number}: {shipment['status'].replace('_', ' ').lower()}.")
+                    else:
+                        parts.append(f"No shipment is recorded for Order {number}." if number else "No shipment is recorded for that order.")
+                if "refund_status" in tasks:
+                    request = order.get("returnRequest")
+                    refund = request.get("refund") if isinstance(request, dict) else None
+                    if isinstance(refund, dict) and isinstance(refund.get("status"), str):
+                        parts.append(f"Refund status for Order {number}: {refund['status'].replace('_', ' ').lower()}.")
+                    else:
+                        parts.append(f"No refund status is recorded for Order {number}." if number else "No refund status is recorded for that order.")
+        elif outcome == "AMBIGUOUS_ORDERS":
+            parts.append(label + "I found multiple matching orders:")
+            for order in item.get("orders", []):
+                if isinstance(order, dict) and isinstance(order.get("orderNumber"), str):
+                    product = order.get("product") if isinstance(order.get("product"), dict) else {}
+                    product_name = product.get("name")
+                    suffix = f" ({product_name})" if isinstance(product_name, str) else ""
+                    parts.append(f"- Order {order['orderNumber']}{suffix}")
+            parts.append("Please choose an order number for this product reference.")
+        elif outcome == "AMBIGUOUS_PRODUCTS":
+            parts.append(label + "I found multiple similarly relevant catalog products. Please clarify which product you mean.")
+        elif outcome == "PRODUCT_NOT_FOUND":
+            parts.append(label + "I couldn't find a sufficiently close product in the current catalog.")
+        elif outcome == "ORDER_NOT_FOUND":
+            parts.append(
+                label + "I found a catalog product, but no matching order in the ten most recent orders available here. "
+                "That doesn't confirm you have never ordered it."
+            )
+        elif outcome == "PRODUCT_INDEX_UNAVAILABLE":
+            parts.append(label + "Product search is unavailable or still syncing. Please try again shortly.")
+            needs_human_support = True
+        else:
+            parts.append(label + "I couldn't verify the matching order right now. Please try again or contact customer support.")
+            needs_human_support = True
+    return parts, needs_human_support
 
 
 def _format_collection_order(order: Any) -> str:

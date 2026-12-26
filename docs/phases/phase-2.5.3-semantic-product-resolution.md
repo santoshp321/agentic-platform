@@ -24,7 +24,7 @@ Exact product-name matching cannot reliably resolve ordinary customer wording su
 - The current catalog API has no description field; product embeddings use name and category.
 - Spring currently returns at most ten recent orders. A product absent from that window is not evidence that the customer never purchased it.
 - There is no product-change event mechanism. Catalog changes become visible after startup synchronization or an explicitly requested synchronization.
-- The planner schema models one order reference per request. “Show me my latest three orders” is not represented as a multi-order collection request by the current planner and remains a separate planner/workflow gap.
+- Latest-N order collection retrieval is a separate intent from resolving one or more named products. Collection requests return a set of recent orders; product requests retain a result for each product phrase.
 - Existing single-customer demo assumptions remain; this work does not add customer identity or authentication.
 
 ## 3. Architecture
@@ -188,7 +188,7 @@ cd customer-support/agent
 uv run pytest
 ```
 
-Latest implementation result: **121 Python tests passed, 1 skipped**, and **14 backend tests passed**. The skipped Python case depends on the live local Ollama embedding runtime. The automatic-startup test runs the FastAPI lifespan with a fake full catalog and verifies all products appear in a temporary Chroma collection without manual indexing. A Spring MVC test verifies `/api/products` returns every repository product with its stable SKU.
+Latest implementation result: **138 Python tests passed, 1 skipped**, and **16 backend tests passed**. The skipped Python case depends on the live local Ollama embedding runtime. The automatic-startup test runs the FastAPI lifespan with a fake full catalog and verifies all products appear in a temporary Chroma collection without manual indexing. A Spring MVC test verifies `/api/products` returns every repository product with its stable SKU. Backend seed tests verify the separate Cotton T-Shirt repeat order is created once and skipped on subsequent startup runs.
 
 Manual live acceptance remains required:
 
@@ -243,3 +243,43 @@ The Spring API currently permits up to ten recent orders. A collection is theref
 - `responses.py`: renders each collection record with its own order identity/product/status and reports fewer-than-requested results.
 - `api.py`: resolves natural-language candidate positions only within the persisted candidate list, validates order-number selections against that same list, and carries product provenance into the resumed request.
 - Acceptance tests cover one product/order match, multiple orders for one product, no owned order for a catalog match, latest three orders, fewer than three available, explicit order lookup, and contextual selection after an order was selected. Tests use deterministic planner and backend fixtures; they do not assert live model or API latency.
+- `SampleDataConfiguration.java`: seeds `ORD-DEMO-0002` for the existing `APP-001` Cotton T-Shirt product if that order number is absent. This creates a second order for the same stable product rather than duplicating the product. Ran the backend startup workflow against the configured PostgreSQL 18.7 database; a temporary database smoke test verified `ORD-DEMO-0002` is linked to SKU `APP-001`, product `Cotton T-Shirt`, category `APPAREL`. A subsequent startup logged that the order already exists, confirming idempotency. The temporary live-database smoke test was removed; repeatable unit tests cover create-if-missing and restart behavior.
+
+## 17. Multi-product requests
+
+Multi-product requests allow one customer message to ask about several products while preserving each phrase's independent retrieval and order-resolution outcome. This is separate from the `order_collection` intent: “my moisturizer and cleanser” describes multiple product references, while “my latest three orders” requests a bounded collection of orders.
+
+### Planner representation and duplicate intents
+
+The planner emits one order-related intent with a `product_references` array containing two through ten distinct customer phrases. It retains the customer's wording and does not produce product SKUs or order numbers. Python validates this schema and performs each semantic search independently. The schema rejects duplicate intent kinds, so the planner should not emit two `order_details` intent objects to represent two products; it should emit one `order_details` intent with both phrases in `product_references`. This avoids treating repeated intent records as separate work items or losing their association during normalization.
+
+An explicit order number or positional reference in the current message takes precedence over product phrases, consistent with the single-product path. The workflow does not silently combine a singular explicit/positional selection with product searches.
+
+### Per-reference resolution
+
+For each phrase, Python asks Chroma for product candidates, then independently intersects candidate product IDs with the customer's actual records from Spring's recent-orders API. Each result retains the original phrase, candidate products, matched product IDs, order records, and outcome. No order is embedded in Chroma. An order number shared by multiple product phrases is fetched from Spring once and associated back with each phrase.
+
+Each phrase may resolve independently to:
+
+| Outcome | Customer handling |
+| --- | --- |
+| `MATCHED` | Include verified order details for the unique matching order. |
+| `AMBIGUOUS_ORDERS` | Keep the matching order records and ask which order number the customer means. Any other uniquely resolved product results remain in the same response. |
+| `AMBIGUOUS_PRODUCTS` | Ask which catalog product the phrase refers to; do not choose by order recency. |
+| `PRODUCT_NOT_FOUND` | State that no sufficiently close catalog product was found for this phrase. |
+| `ORDER_NOT_FOUND` | State that no matching order was found in the ten most recent orders available; this does not prove no historical purchase exists. |
+| `PRODUCT_INDEX_UNAVAILABLE` or `SOURCE_ERROR` | Report the affected lookup as unavailable and preserve supported results from other phrases. |
+
+When order clarification is pending, the candidate set and a mapping from candidate order number to the product-reference indexes it could resolve are persisted. A later selection is accepted only if it belongs to that original candidate set. The chosen order is applied only to the relevant product reference(s); successful results for the other references remain intact. A selection outside the candidate set does not authorize any backend lookup.
+
+### Collection requests remain distinct
+
+An `order_collection` intent preserves the requested count and returns multiple recent order records directly. It does not run one semantic search per product, choose one selected order, or turn each returned order into a separate product reference. Conversely, a multi-product request resolves each named product against owned orders and can return partial results or ask for product/order clarification independently.
+
+### Implementation and verification additions
+
+- `request_planning.py`: validates `product_references` and records them as a multi-product plan while preserving current-message explicit/positional precedence.
+- `graph.py`: performs one Chroma search per phrase, resolves each against recent Spring orders, fetches each unique unambiguous order once, associates eligibility evidence with its order, and retains original clarification candidate provenance.
+- `api.py`: carries reference indexes through pending-order selection and rejects any choice outside the persisted candidate list.
+- `responses.py`: renders each phrase's supported result, not-found result, or clarification independently so one ambiguous/missing product does not erase other results.
+- Acceptance coverage includes two unique matches, a unique match plus a missing product, one ambiguous order set alongside a successful product, overlapping references that map to the same order, and three product references. Tests use deterministic planner/catalog/API doubles and do not claim live model behavior or retrieval latency.

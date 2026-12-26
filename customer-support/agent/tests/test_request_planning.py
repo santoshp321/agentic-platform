@@ -112,6 +112,30 @@ def test_product_reference_is_text_for_semantic_resolution_and_does_not_select_a
     assert candidates == []
 
 
+def test_multiple_product_phrases_are_kept_as_independent_semantic_references():
+    parsed = structured(
+        "order_details", product_references=["my moisturizer", "the cleanser", "tee"]
+    )
+
+    plan = plan_request(parsed)
+
+    assert plan["reference_kind"] == "products"
+    assert plan["requested_product_references"] == ["my moisturizer", "the cleanser", "tee"]
+    assert plan["resolution_status"] == "needs_product_search"
+    assert plan["required_sources"] == []
+
+
+def test_product_reference_collection_requires_two_to_ten_nonempty_phrases():
+    with pytest.raises(ValidationError):
+        PlannerSchema.model_validate({
+            "intents": [{"kind": "order_details", "product_references": ["shirt"]}],
+        })
+    with pytest.raises(ValidationError):
+        PlannerSchema.model_validate({
+            "intents": [{"kind": "order_details", "product_references": ["shirt", " "]}],
+        })
+
+
 def test_ambiguous_product_and_unreferenced_order_require_clarification():
     records = [recent_order("ORD-1", "Wireless Headphones", "2026-12-24T00:00:00Z"),
                recent_order("ORD-2", "Wireless Headphones", "2026-12-23T00:00:00Z")]

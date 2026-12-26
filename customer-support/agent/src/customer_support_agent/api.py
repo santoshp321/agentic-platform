@@ -180,6 +180,14 @@ def create_app(graph=None, checkpoint_path=AGENT_CHECKPOINT_PATH) -> FastAPI:
                         if isinstance(product, dict) and isinstance(product.get("name"), str):
                             selection_provenance["product_name"] = product["name"]
                     confirmed_order_selection = {"order_number": incoming}
+                    if pending_order_context.get("source") == "multi_product":
+                        reference_indexes = pending_order_context.get("candidate_reference_indexes", {}).get(incoming, [])
+                        if isinstance(reference_indexes, list):
+                            confirmed_order_selection["reference_indexes"] = reference_indexes
+                        selection_provenance["requested_product_references"] = pending_order_context.get(
+                            "requested_product_references", []
+                        )
+                        selection_provenance["reference_indexes"] = reference_indexes
                 elif selected != old_values.get("selected_order_number") or source != old_values.get("selected_order_source"):
                     selection_provenance = None
                 pending = []

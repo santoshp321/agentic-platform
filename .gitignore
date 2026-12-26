@@ -17,3 +17,4 @@ __pycache__/
 *.py[cod]
 customer-support/agent/data/agent-checkpoints.sqlite*
 customer-support/agent/.env
+customer-support/agent/data/

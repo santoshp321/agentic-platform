@@ -269,6 +269,30 @@ def test_pending_selection_accepts_natural_language_candidate_and_resumes(tmp_pa
     assert response.json()["selectedOrderSource"] == "NATURAL_LANGUAGE"
 
 
+def test_multi_product_candidate_selection_keeps_original_reference_mapping(tmp_path):
+    graph = FakeGraph()
+    candidates = [{"orderNumber": "ORD-1", "product": {"sku": "SKU-TEE", "name": "Cotton T-Shirt"}}]
+    graph.values = {
+        "pending_order_candidates": candidates,
+        "pending_order_context": {
+            "source": "multi_product",
+            "requested_product_references": ["tee", "shirt"],
+            "candidate_reference_indexes": {"ORD-1": [0, 1]},
+            "requested_tasks": ["order_details"],
+        },
+        "selected_order_number": None,
+        "selected_order_source": None,
+    }
+
+    response = post(create_app(graph=graph, checkpoint_path=tmp_path / "unused.sqlite"),
+                    {"message": "ORD-1"})
+
+    assert response.status_code == 200
+    state = graph.invocations[0][0]
+    assert state["confirmed_order_selection"] == {"order_number": "ORD-1", "reference_indexes": [0, 1]}
+    assert state["selection_provenance"]["requested_product_references"] == ["tee", "shirt"]
+
+
 def test_blank_message_is_rejected(tmp_path):
     response = post(create_app(graph=FakeGraph(), checkpoint_path=tmp_path / "unused.sqlite"), {"message": ""})
     assert response.status_code == 422

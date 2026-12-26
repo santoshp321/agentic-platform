@@ -72,6 +72,15 @@ class PlannerSchema(BaseModel):
 
         kind: IntentKind
         order_reference: PlannerSchema.OrderReference | None = None
+        product_references: list[str] | None = Field(
+            default=None,
+            min_length=2,
+            max_length=10,
+            description=(
+                "For one order_details intent that names multiple products, provide each distinct customer phrase here. "
+                "Keep the customer's words; do not canonicalize or invent IDs."
+            ),
+        )
         collection_quantity: int | None = Field(
             default=None,
             ge=1,
@@ -81,6 +90,13 @@ class PlannerSchema(BaseModel):
 
         @model_validator(mode="after")
         def validate_collection_quantity(self):
+            if self.product_references is not None:
+                if self.kind not in {"order_details", "order_status", "shipment_status", "eligibility", "refund_status"}:
+                    raise ValueError("product_references require an order-related intent")
+                if self.order_reference is not None:
+                    raise ValueError("use product_references instead of order_reference for multiple products")
+                if any(not isinstance(value, str) or not value.strip() for value in self.product_references):
+                    raise ValueError("product_references must contain non-empty text")
             if self.kind == "order_collection" and self.collection_quantity is None:
                 raise ValueError("order_collection requires collection_quantity")
             if self.kind != "order_collection" and self.collection_quantity is not None:
@@ -109,13 +125,13 @@ Task = Literal[
     "selection_explanation", "order_context_followup", "conversation", "unsupported_write",
 ]
 InternalReferenceKind = Literal[
-    "ui", "context", "explicit", "latest", "ordinal", "product", "unspecified", "explanation",
+    "ui", "context", "explicit", "latest", "ordinal", "product", "products", "unspecified", "explanation",
 ]
 ResolutionStatus = Literal[
     "ready", "needs_recent_orders", "needs_explanation_recent_orders", "awaiting_selection",
     "no_match", "no_orders", "position_unavailable", "source_error", "needs_product_search", "needs_product_orders",
     "product_not_found", "product_order_not_found", "product_index_unavailable", "product_ambiguous",
-    "collection_ready",
+    "collection_ready", "needs_multi_product_details", "multi_product_ready",
 ]
 class SelectionProvenance(TypedDict, total=False):
     """Workflow context explaining how an order reference was resolved."""
@@ -152,6 +168,10 @@ class RequestPlan(TypedDict, total=False):
     requested_order_count: int
     resolved_order_collection: list[dict]
     available_order_count: int
+    requested_product_references: list[str]
+    multi_product_results: list[dict]
+    multi_product_order_numbers: list[str]
+    confirmed_multi_product_choice: dict
 
 
 BUSINESS_TASKS = {"order_details", "order_status", "shipment_status", "eligibility", "refund_status"}
@@ -209,6 +229,29 @@ def plan_request(
     product_references = [item for item in supplied_references
                           if item.kind in {"product_name", "product_description"}]
     selected_references = decisive_references or product_references or supplied_references
+    product_reference_texts = [
+        value.strip()
+        for intent in intents_requiring_order
+        for value in (intent.product_references or [])
+        if isinstance(value, str) and value.strip()
+    ]
+    product_reference_texts.extend(
+        item.value.strip() for item in product_references if isinstance(item.value, str) and item.value.strip()
+    )
+    product_reference_texts = list(dict.fromkeys(product_reference_texts))
+    if not decisive_references and len(product_reference_texts) > 1:
+        plan.update({
+            "reference_kind": "products",
+            "requested_product_references": product_reference_texts,
+            "product_reference_requested": True,
+            "resolution_status": "needs_product_search",
+            "required_sources": ["retrieve_return_policy"] if {"policy", "next_steps"}.intersection(tasks) else [],
+        })
+        return plan
+
+    if not decisive_references and product_reference_texts:
+        selected_references = [PlannerSchema.OrderReference(kind="product_description", value=product_reference_texts[0])]
+
     normalized_references = {_reference_identity(item) for item in selected_references}
     if len(normalized_references) > 1:
         plan.update({

@@ -61,6 +61,7 @@ class TurnEvidence(TypedDict):
     outcome: EvidenceOutcome
     payload: Any
     error_kind: NotRequired[str]
+    order_number: NotRequired[str]
 
 
 class AgentState(TypedDict, total=False):
@@ -82,6 +83,7 @@ class AgentState(TypedDict, total=False):
     conversation_draft: str
     planner_diagnostics: dict[str, Any]
     product_candidates: list[dict[str, Any]]
+    product_reference_results: list[dict[str, Any]]
     semantic_resolution_started_ns: int
 
 
@@ -225,6 +227,9 @@ def create_graph(
             "the product was ordered and does not mean the latest order. Use kind=latest only when the customer directly asks "
             "for the latest/most recent order by position, such as 'show my latest order'. When a product is named or described, "
             "extract those product words as product_description instead of converting an order-time modifier into latest. "
+            "When one message asks for order details about two or more distinct products, return exactly one order_details intent "
+            "with product_references as an array of the customer's separate product phrases (at least two); do not repeat the "
+            "order_details intent and do not merge the phrases into one reference. Resolve each phrase independently in Python. "
             "Follow the order-reference fields exactly: ordinal requires kind=ordinal "
             "with ordinal_position as an integer from 1 through 100 and no value; latest uses kind=latest with no ordinal_position; "
             "explicit_order_number requires a valid ORD- value and no ordinal_position; product_description requires the customer's "
@@ -340,9 +345,41 @@ def create_graph(
                     "resolved_order_number": selected_number,
                     "resolution_status": "ready",
                 })
+            if pending_order_context.get("source") == "multi_product":
+                references = pending_order_context.get("requested_product_references", [])
+                original_results = pending_order_context.get("multi_product_results", [])
+                reference_indexes = confirmed_selection.get("reference_indexes", [])
+                selected_number = confirmed_selection.get("order_number")
+                selected_candidates = []
+                if isinstance(reference_indexes, list) and isinstance(original_results, list):
+                    for reference_index in reference_indexes:
+                        if not isinstance(reference_index, int) or not 0 <= reference_index < len(original_results):
+                            continue
+                        result = original_results[reference_index]
+                        if not isinstance(result, dict):
+                            continue
+                        order = next((candidate for candidate in result.get("orders", [])
+                                      if isinstance(candidate, dict) and candidate.get("orderNumber") == selected_number), None)
+                        if order:
+                            selected_candidates.append({"reference_index": reference_index, "order": order})
+                plan.update({
+                    "requested_tasks": list(dict.fromkeys([
+                        *pending_order_context.get("requested_tasks", []), *plan.get("requested_tasks", []),
+                    ])),
+                    "requires_order": True,
+                    "reference_kind": "products",
+                    "requested_product_references": references,
+                    "product_reference_requested": True,
+                    "resolution_status": "needs_product_search",
+                    "required_sources": [],
+                    "confirmed_multi_product_choice": {
+                        "order_number": selected_number,
+                        "candidate_records": selected_candidates,
+                    },
+                })
         planner_diagnostics["planner_reference_kind"] = plan.get("reference_kind") or "none"
         planner_diagnostics["planner_resolution_status"] = plan.get("resolution_status") or "none"
-        planner_diagnostics["planner_product_reference"] = plan.get("reference_kind") == "product"
+        planner_diagnostics["planner_product_reference"] = plan.get("reference_kind") in {"product", "products"}
         is_slow_planner = planner_diagnostics.get("planner_wall_ms", 0) >= 10_000
         _log_planner_diagnostics(
             "planner_inference_slow" if is_slow_planner else "planner_inference_completed",
@@ -367,7 +404,7 @@ def create_graph(
             "planner_diagnostics": planner_diagnostics,
             "turn_model_call_count": state.get("turn_model_call_count", 0) + 1,
         }
-        if plan.get("reference_kind") in {"explicit", "latest", "ordinal", "product", "unspecified"}:
+        if plan.get("reference_kind") in {"explicit", "latest", "ordinal", "product", "products", "unspecified"}:
             # Do not leak a saved selection into a new explicit/product/positional lookup.
             updates.update({
                 "selected_order_number": None,
@@ -396,6 +433,53 @@ def create_graph(
     def search_product_reference(state: AgentState):
         """Resolve customer product words to catalog SKUs before looking at orders."""
         plan = dict(state.get("request_plan") or {})
+        if plan.get("reference_kind") == "products":
+            multi_started_ns = time.perf_counter_ns()
+            references = plan.get("requested_product_references", [])
+            search_results: list[dict[str, Any]] = []
+            for reference in references if isinstance(references, list) else []:
+                candidates: list[dict[str, Any]] = []
+                if product_catalog is None:
+                    outcome = "PRODUCT_INDEX_UNAVAILABLE"
+                else:
+                    try:
+                        candidates = product_catalog.search(reference)
+                        outcome = "CANDIDATES" if candidates else "PRODUCT_NOT_FOUND"
+                    except Exception as error:
+                        outcome = "PRODUCT_INDEX_UNAVAILABLE"
+                        logger.warning("multi_product_semantic_search_failed error_type=%s", type(error).__name__)
+                search_results.append({"reference": reference, "candidates": candidates, "outcome": outcome})
+
+            policy_sources = [source for source in plan.get("required_sources", [])
+                              if source == "retrieve_return_policy"]
+            has_candidates = any(item.get("candidates") for item in search_results)
+            plan["required_sources"] = (["get_recent_orders"] if has_candidates else []) + policy_sources
+            plan["resolution_status"] = "needs_product_orders" if has_candidates else "multi_product_ready"
+            turn_messages = current_turn_messages(state)
+            user_message = next((item.content for item in reversed(turn_messages) if isinstance(item, HumanMessage)), "")
+            calls = build_planned_tool_calls(plan, user_message)
+            result: dict[str, Any] = {
+                "request_plan": plan,
+                "product_reference_results": search_results,
+                "semantic_resolution_started_ns": multi_started_ns,
+                "task_failures": state.get("task_failures", {}),
+                "messages": [AIMessage(content="", tool_calls=calls)] if calls else [],
+            }
+            if not has_candidates:
+                plan["multi_product_results"] = [
+                    {"reference": item["reference"], "outcome": item["outcome"], "orders": [],
+                     "candidate_products": [], "matched_product_ids": []}
+                    for item in search_results
+                ]
+                result["request_plan"] = plan
+                _record_semantic_resolution(
+                    outcome="MULTI_PRODUCT_READY",
+                    duration_ms=(time.perf_counter_ns() - multi_started_ns) / 1_000_000,
+                    product_candidate_count=0,
+                    order_candidate_count=0,
+                )
+            return result
+
         query = plan.get("reference_value")
         started_ns = time.perf_counter_ns()
         candidates: list[dict[str, Any]] = []
@@ -444,6 +528,173 @@ def create_graph(
 
     def resolve_planned_order(state: AgentState):
         plan = dict(state.get("request_plan") or {})
+        if plan.get("resolution_status") == "needs_multi_product_details":
+            details_by_number = {
+                str(item.get("payload", {}).get("orderNumber", "")).upper(): item.get("payload")
+                for item in state.get("turn_evidence", [])
+                if item.get("source") == "get_order" and item.get("outcome") == "success"
+                and isinstance(item.get("payload"), dict)
+            }
+            eligibility_by_number = {
+                str(item.get("order_number", "")).upper(): item.get("payload")
+                for item in state.get("turn_evidence", [])
+                if item.get("source") == "check_return_eligibility" and item.get("order_number")
+            }
+            multi_results = plan.get("multi_product_results", [])
+            task_failures = dict(state.get("task_failures", {}))
+            for product_result in multi_results:
+                if product_result.get("outcome") != "MATCHED":
+                    continue
+                refreshed = []
+                for order in product_result.get("orders", []):
+                    number = order.get("orderNumber") if isinstance(order, dict) else None
+                    current = details_by_number.get(str(number).upper()) if number else None
+                    if isinstance(current, dict):
+                        current = dict(current)
+                        eligibility = eligibility_by_number.get(str(number).upper())
+                        if isinstance(eligibility, dict):
+                            current["returnEligibility"] = eligibility
+                        refreshed.append(current)
+                    else:
+                        product_result["outcome"] = "SOURCE_ERROR"
+                        product_result["orders"] = []
+                        task_failures["multi_product_order_details"] = "spring_api"
+                        break
+                else:
+                    product_result["orders"] = refreshed
+            plan["multi_product_results"] = multi_results
+            plan["resolution_status"] = "multi_product_ready"
+            pending, pending_context = _multi_product_pending_selection(
+                multi_results,
+                plan.get("requested_product_references", []),
+                plan.get("requested_tasks", []),
+            )
+            _record_semantic_resolution(
+                outcome="MULTI_PRODUCT_READY",
+                duration_ms=_elapsed_ms(state.get("semantic_resolution_started_ns")),
+                product_candidate_count=sum(len(item.get("candidate_products", [])) for item in multi_results),
+                order_candidate_count=sum(len(item.get("orders", [])) for item in multi_results),
+            )
+            return {
+                "request_plan": plan,
+                "pending_order_candidates": pending,
+                "pending_order_context": pending_context,
+                "task_failures": task_failures,
+                "needs_human_support": bool(task_failures.get("multi_product_order_details")),
+            }
+
+        if plan.get("resolution_status") == "needs_product_orders" and plan.get("reference_kind") == "products":
+            started_ns = state.get("semantic_resolution_started_ns")
+            recent_evidence = next((item for item in reversed(state.get("turn_evidence", []))
+                                    if item.get("source") == "get_recent_orders"), None)
+            search_results = state.get("product_reference_results", [])
+            if recent_evidence is None or recent_evidence.get("outcome") != "success" \
+                    or not isinstance(recent_evidence.get("payload"), list):
+                results = [
+                    {
+                        "reference": item.get("reference"),
+                        "outcome": "SOURCE_ERROR" if item.get("candidates") else item.get("outcome", "PRODUCT_NOT_FOUND"),
+                        "orders": [],
+                        "candidate_products": item.get("candidates", []),
+                        "matched_product_ids": [],
+                    }
+                    for item in search_results
+                ]
+                plan.update({"multi_product_results": results, "resolution_status": "multi_product_ready"})
+                failures = {**state.get("task_failures", {}), "order_resolution": "spring_api"}
+                _record_semantic_resolution(
+                    outcome="order_source_error",
+                    duration_ms=_elapsed_ms(started_ns),
+                    product_candidate_count=sum(len(item.get("candidates", [])) for item in search_results),
+                    order_candidate_count=0,
+                )
+                return {"request_plan": plan, "task_failures": failures, "needs_human_support": True}
+
+            records = recent_evidence["payload"]
+            multi_results: list[dict[str, Any]] = []
+            for search_result in search_results:
+                candidates = search_result.get("candidates", [])
+                search_outcome = search_result.get("outcome")
+                if search_outcome != "CANDIDATES":
+                    multi_results.append({
+                        "reference": search_result.get("reference"),
+                        "outcome": search_outcome,
+                        "orders": [],
+                        "candidate_products": candidates,
+                        "matched_product_ids": [],
+                    })
+                    continue
+                resolved = resolve_product_orders(
+                    candidates, records, score_margin=PRODUCT_MATCH_SCORE_MARGIN
+                )
+                matched_ids = resolved.get("matched_product_ids", [])
+                multi_results.append({
+                    "reference": search_result.get("reference"),
+                    "outcome": {
+                        "MATCHED": "MATCHED",
+                        "AMBIGUOUS_ORDERS": "AMBIGUOUS_ORDERS",
+                        "AMBIGUOUS_PRODUCTS": "AMBIGUOUS_PRODUCTS",
+                        "NOT_FOUND": "ORDER_NOT_FOUND",
+                    }.get(resolved.get("outcome"), "SOURCE_ERROR"),
+                    "orders": resolved.get("orders", []),
+                    "candidate_products": [candidate for candidate in candidates
+                                           if candidate.get("product_id") in matched_ids],
+                    "matched_product_ids": matched_ids,
+                })
+
+            confirmed_choice = plan.get("confirmed_multi_product_choice") or {}
+            for selected in confirmed_choice.get("candidate_records", []):
+                index = selected.get("reference_index")
+                if not isinstance(index, int) or not 0 <= index < len(multi_results):
+                    continue
+                order = selected.get("order")
+                if not isinstance(order, dict) or order.get("orderNumber") != confirmed_choice.get("order_number"):
+                    continue
+                multi_results[index].update({
+                    "outcome": "MATCHED",
+                    "orders": [order],
+                })
+
+            unique_order_numbers = list(dict.fromkeys(
+                order.get("orderNumber")
+                for item in multi_results if item.get("outcome") == "MATCHED"
+                for order in item.get("orders", [])
+                if isinstance(order, dict) and isinstance(order.get("orderNumber"), str)
+            ))
+            plan["multi_product_results"] = multi_results
+            if unique_order_numbers:
+                plan.update({
+                    "multi_product_order_numbers": unique_order_numbers,
+                    "resolution_status": "needs_multi_product_details",
+                    "required_sources": ["get_order", *(
+                        ["check_return_eligibility"] if "eligibility" in plan.get("requested_tasks", []) else []
+                    ), *(
+                        ["retrieve_return_policy"]
+                        if {"policy", "next_steps"}.intersection(plan.get("requested_tasks", [])) else []
+                    )],
+                })
+                attempted = {item.get("source") for item in state.get("turn_evidence", [])}
+                calls = build_planned_tool_calls(plan, "", attempted)
+                return {
+                    "request_plan": plan,
+                    "messages": [AIMessage(content="", tool_calls=calls)] if calls else [],
+                }
+
+            plan["resolution_status"] = "multi_product_ready"
+            pending, pending_context = _multi_product_pending_selection(
+                multi_results,
+                plan.get("requested_product_references", []),
+                plan.get("requested_tasks", []),
+            )
+            _record_semantic_resolution(
+                outcome="MULTI_PRODUCT_READY",
+                duration_ms=_elapsed_ms(started_ns),
+                product_candidate_count=sum(len(item.get("candidate_products", [])) for item in multi_results),
+                order_candidate_count=sum(len(item.get("orders", [])) for item in multi_results),
+            )
+            return {"request_plan": plan, "pending_order_candidates": pending,
+                    "pending_order_context": pending_context}
+
         if plan.get("resolution_status") == "needs_product_orders":
             started_ns = state.get("semantic_resolution_started_ns")
             recent_evidence = next((item for item in reversed(state.get("turn_evidence", []))
@@ -991,6 +1242,36 @@ def _selection_provenance(plan: RequestPlan, order_number: str) -> SelectionProv
     return provenance
 
 
+def _multi_product_pending_selection(
+    results: list[dict[str, Any]], references: list[str], requested_tasks: list[str]
+) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
+    candidates: list[dict[str, Any]] = []
+    candidate_indexes: dict[str, list[int]] = {}
+    by_order_number: dict[str, dict[str, Any]] = {}
+    for index, result in enumerate(results):
+        if result.get("outcome") != "AMBIGUOUS_ORDERS":
+            continue
+        for order in result.get("orders", []):
+            order_number = order.get("orderNumber") if isinstance(order, dict) else None
+            if not isinstance(order_number, str) or not re.fullmatch(r"ORD-[A-Z0-9][A-Z0-9-]*", order_number, re.I):
+                continue
+            normalized = order_number.upper()
+            by_order_number.setdefault(normalized, order)
+            candidate_indexes.setdefault(normalized, []).append(index)
+    candidates.extend(by_order_number.values())
+    if not candidates:
+        return [], None
+    context = {
+        "source": "multi_product",
+        "reference_kind": "products",
+        "requested_tasks": requested_tasks,
+        "requested_product_references": references,
+        "multi_product_results": results,
+        "candidate_reference_indexes": candidate_indexes,
+    }
+    return candidates, context
+
+
 def build_planned_tool_calls(
     plan: RequestPlan, user_message: str, attempted_sources: set[str] | None = None
 ) -> list[dict]:
@@ -1003,8 +1284,22 @@ def build_planned_tool_calls(
             if plan.get("collection_requested") and plan.get("reference_kind") != "product":
                 limit = plan.get("requested_order_count", 3)
             else:
-                limit = 10 if plan.get("reference_kind") in {"product", "ordinal"} else 3
+                limit = 10 if plan.get("reference_kind") in {"product", "products", "ordinal"} else 3
             args = {"limit": limit}
+        elif source in {"get_order", "check_return_eligibility"} \
+                and plan.get("reference_kind") == "products" \
+                and plan.get("resolution_status") == "needs_multi_product_details":
+            order_numbers = plan.get("multi_product_order_numbers", [])
+            for requested_number in dict.fromkeys(order_numbers if isinstance(order_numbers, list) else []):
+                if not isinstance(requested_number, str):
+                    continue
+                calls.append({
+                    "name": source,
+                    "args": {"orderNumber": requested_number},
+                    "id": str(uuid4()),
+                    "type": "tool_call",
+                })
+            continue
         elif source in {"get_order", "check_return_eligibility"}:
             if not order_number:
                 continue
@@ -1073,8 +1368,16 @@ def collect_current_turn_evidence(state: AgentState) -> list[TurnEvidence]:
     known_ids = {item["evidence_id"] for item in evidence}
     start = max(0, state.get("turn_start_index", 0))
     known_sources = {"get_order", "get_recent_orders", "check_return_eligibility", "retrieve_return_policy"}
+    call_order_numbers: dict[str, str] = {}
 
     for index, message in enumerate(state.get("messages", [])[start:], start):
+        if isinstance(message, AIMessage):
+            for call in message.tool_calls:
+                call_id = call.get("id")
+                args = call.get("args")
+                number = args.get("orderNumber") if isinstance(args, dict) else None
+                if isinstance(call_id, str) and isinstance(number, str):
+                    call_order_numbers[call_id] = number
         if not isinstance(message, ToolMessage) or message.name not in known_sources:
             continue
         evidence_id = message.tool_call_id or message.id or f"{index}:{message.name}"
@@ -1093,6 +1396,9 @@ def collect_current_turn_evidence(state: AgentState) -> list[TurnEvidence]:
         }
         if isinstance(error_kind, str):
             item["error_kind"] = error_kind
+        order_number = call_order_numbers.get(evidence_id)
+        if order_number:
+            item["order_number"] = order_number
         evidence.append(item)
         known_ids.add(evidence_id)
     return evidence

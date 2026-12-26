@@ -20,11 +20,14 @@ def reference(kind: str, value: str | None = None, ordinal_position: int | None 
 
 
 def structured(*kinds: str, order_reference=None, restricted_topics: list[str] | None = None,
-               collection_quantity: int | None = None):
+               collection_quantity: int | None = None, product_references: list[str] | None = None):
     return PlannerSchema(
         intents=[PlannerSchema.Intent(
             kind=kind,
             order_reference=order_reference,
+            product_references=product_references if kind in {
+                "order_details", "order_status", "shipment_status", "eligibility", "refund_status",
+            } else None,
             collection_quantity=collection_quantity if kind == "order_collection" else None,
         ) for kind in kinds],
         restricted_topics=restricted_topics or [],

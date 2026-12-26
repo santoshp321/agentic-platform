@@ -114,6 +114,8 @@ def _workflow(fail_source: str | None = None, fail_model: bool = False, plans=No
                 return [{"product_id": "SKU-TSHIRT", "name": "Cotton T-Shirt", "score": 0.91}]
             if "moisturizer" in normalized:
                 return [{"product_id": "SKU-MOISTURIZER", "name": "Daily Moisturizer", "score": 0.95}]
+            if "cleanser" in normalized:
+                return [{"product_id": "SKU-CLEANSER", "name": "Gentle Cleanser", "score": 0.94}]
             if "headphone" in normalized:
                 return [{"product_id": "SKU-HEADPHONES", "name": "Wireless Headphones", "score": 0.95}]
             return []
@@ -499,6 +501,124 @@ def test_close_catalog_products_request_clarification_even_if_only_one_was_recen
     assert calls == ["get_recent_orders"]
     assert result.get("selected_order_number") is None
     assert "multiple similarly relevant products" in _answer(result)
+
+
+def test_two_product_references_each_resolve_to_one_order():
+    query = "Tell me the order details of my moisturizer and cleanser."
+    plans = {query: structured("order_details", product_references=["moisturizer", "cleanser"])}
+    orders = [
+        {"orderNumber": "ORD-MOIST", "status": "DELIVERED", "quantity": 1,
+         "product": {"sku": "SKU-MOISTURIZER", "name": "Daily Moisturizer"}},
+        {"orderNumber": "ORD-CLEAN", "status": "SHIPPED", "quantity": 2,
+         "product": {"sku": "SKU-CLEANSER", "name": "Gentle Cleanser"}},
+    ]
+    graph, calls, _, _ = _workflow(plans=plans, recent_orders=orders)
+
+    result = _invoke(graph, query)
+    answer = _answer(result)
+
+    assert result["request_plan"]["requested_product_references"] == ["moisturizer", "cleanser"]
+    assert calls.count("get_recent_orders") == 1
+    assert calls.count("get_order") == 2
+    assert "For “moisturizer”: Order ORD-MOIST; product: Daily Moisturizer" in answer
+    assert "For “cleanser”: Order ORD-CLEAN; product: Gentle Cleanser" in answer
+
+
+def test_multi_product_request_preserves_match_when_another_product_is_not_found():
+    query = "Tell me about my moisturizer and hair serum orders."
+    plans = {query: structured("order_details", product_references=["moisturizer", "hair serum"])}
+    graph, calls, _, _ = _workflow(plans=plans)
+
+    result = _invoke(graph, query)
+    answer = _answer(result)
+
+    assert calls.count("get_recent_orders") == 1
+    assert calls.count("get_order") == 1
+    assert "For “moisturizer”: Order ORD-2; product: Daily Moisturizer" in answer
+    assert "For “hair serum”: I couldn't find a sufficiently close product" in answer
+
+
+def test_multi_product_ambiguity_keeps_the_other_product_result_and_candidate_provenance():
+    query = "Tell me about my moisturizer and cleanser orders."
+    clarification = "ORD-MOIST-2"
+    plans = {
+        query: structured("order_details", product_references=["moisturizer", "cleanser"]),
+        clarification: structured("order_details"),
+    }
+    orders = [
+        {"orderNumber": "ORD-MOIST-1", "status": "DELIVERED", "quantity": 1,
+         "product": {"sku": "SKU-MOISTURIZER", "name": "Daily Moisturizer"}},
+        {"orderNumber": "ORD-MOIST-2", "status": "SHIPPED", "quantity": 2,
+         "product": {"sku": "SKU-MOISTURIZER", "name": "Daily Moisturizer"}},
+        {"orderNumber": "ORD-CLEAN", "status": "DELIVERED", "quantity": 1,
+         "product": {"sku": "SKU-CLEANSER", "name": "Gentle Cleanser"}},
+    ]
+    graph, calls, _, _ = _workflow(plans=plans, recent_orders=orders)
+
+    result = _invoke(graph, query)
+    answer = _answer(result)
+
+    assert "For “cleanser”: Order ORD-CLEAN; product: Gentle Cleanser" in answer
+    assert "For “moisturizer”: I found multiple matching orders" in answer
+    assert [item["orderNumber"] for item in result["pending_order_candidates"]] == [
+        "ORD-MOIST-1", "ORD-MOIST-2",
+    ]
+    assert result["pending_order_context"]["candidate_reference_indexes"] == {
+        "ORD-MOIST-1": [0], "ORD-MOIST-2": [0],
+    }
+    assert calls.count("get_order") == 1
+
+    resumed = _invoke(
+        graph,
+        clarification,
+        selected_order_number="ORD-MOIST-2",
+        selected_order_source="NATURAL_LANGUAGE",
+        confirmed_order_selection={"order_number": "ORD-MOIST-2", "reference_indexes": [0]},
+        pending_order_candidates=result["pending_order_candidates"],
+        pending_order_context=result["pending_order_context"],
+    )
+
+    resumed_answer = _answer(resumed)
+    assert "For “moisturizer”: Order ORD-MOIST-2" in resumed_answer
+    assert "For “cleanser”: Order ORD-CLEAN" in resumed_answer
+    assert resumed.get("pending_order_candidates", []) == []
+    assert calls.count("get_order") == 3
+
+
+def test_multi_product_references_matching_same_product_retrieve_order_once_but_preserve_both_labels():
+    query = "Tell me about my tee and t-shirt orders."
+    plans = {query: structured("order_details", product_references=["tee", "t-shirt"])}
+    orders = [{"orderNumber": "ORD-TEE", "status": "DELIVERED", "quantity": 1,
+               "product": {"sku": "SKU-TSHIRT", "name": "Cotton T-Shirt"}}]
+    graph, calls, _, _ = _workflow(plans=plans, recent_orders=orders)
+
+    result = _invoke(graph, query)
+    answer = _answer(result)
+
+    assert calls.count("get_order") == 1
+    assert "For “tee”: Order ORD-TEE" in answer
+    assert "For “t-shirt”: Order ORD-TEE" in answer
+
+
+def test_three_product_references_resolve_independently():
+    query = "Tell me about my moisturizer, cleanser, and shirt orders."
+    plans = {query: structured("order_details", product_references=["moisturizer", "cleanser", "shirt"])}
+    orders = [
+        {"orderNumber": "ORD-MOIST", "status": "DELIVERED", "quantity": 1,
+         "product": {"sku": "SKU-MOISTURIZER", "name": "Daily Moisturizer"}},
+        {"orderNumber": "ORD-CLEAN", "status": "SHIPPED", "quantity": 1,
+         "product": {"sku": "SKU-CLEANSER", "name": "Gentle Cleanser"}},
+        {"orderNumber": "ORD-TEE", "status": "ORDERED", "quantity": 1,
+         "product": {"sku": "SKU-TSHIRT", "name": "Cotton T-Shirt"}},
+    ]
+    graph, calls, _, _ = _workflow(plans=plans, recent_orders=orders)
+
+    result = _invoke(graph, query)
+    answer = _answer(result)
+
+    assert calls.count("get_recent_orders") == 1
+    assert calls.count("get_order") == 3
+    assert all(number in answer for number in ("ORD-MOIST", "ORD-CLEAN", "ORD-TEE"))
 
 
 def test_unavailable_product_index_fails_closed_without_order_lookup():
