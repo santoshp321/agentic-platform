@@ -91,6 +91,8 @@ def mask_otel_spans(*, params: MaskOtelSpansParams) -> MaskOtelSpansResult | Non
                     "langfuse.observation.output",
                     "langfuse.observation.metadata.serviceName",
                     "langfuse.observation.metadata.chatModel",
+                    "langfuse.observation.metadata.plannerThinking",
+                    "langfuse.observation.metadata.responseThinking",
                 }
                 if is_app_root
                 else {"langfuse.observation.output"}

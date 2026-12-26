@@ -27,6 +27,7 @@ from customer_support_agent.settings import (
     OLLAMA_CHAT_MODEL,
     OLLAMA_PLANNER_NUM_PREDICT,
     OLLAMA_PLANNER_REASONING,
+    OLLAMA_RESPONSE_REASONING,
 )
 from customer_support_agent.tools import build_tools
 from customer_support_agent.request_planning import (
@@ -105,7 +106,10 @@ def create_graph(checkpointer: BaseCheckpointSaver | None = None, model=None, to
                     f"Retrieved policy passages:\n{passages}"
                 ))
                 try:
-                    response = model.invoke([policy_prompt, HumanMessage(content=user_message)])
+                    response = model.invoke(
+                        [policy_prompt, HumanMessage(content=user_message)],
+                        reasoning=OLLAMA_RESPONSE_REASONING,
+                    )
                     policy_draft = str(response.content)
                 except (httpx.TransportError, ConnectionError, TimeoutError):
                     failures["policy"] = "model_connection"
@@ -121,7 +125,10 @@ def create_graph(checkpointer: BaseCheckpointSaver | None = None, model=None, to
             ))]
             turn_messages = current_turn_messages(state)
             try:
-                response = model.invoke(contextual + turn_messages)
+                response = model.invoke(
+                    contextual + turn_messages,
+                    reasoning=OLLAMA_RESPONSE_REASONING,
+                )
                 conversation_draft = str(response.content)
             except (httpx.TransportError, ConnectionError, TimeoutError):
                 failures["conversation"] = "model_connection"

@@ -144,6 +144,17 @@ The deterministic required-source/evidence approach is approved for 2.5 implemen
 - **Verification:** Added regression cases for the exact greeting, the T-shirt details/return-interest request, and the “what is the issue/what do you need from me” follow-up. The follow-up test resumes the earlier request but excludes a prior-turn order result. Full agent suite: 105 passed, 1 skipped. Frontend build and `git diff --check` pass.
 - **Remaining gaps:** Run the new cases through the local API/UI with Spring, Chroma, and Ollama available, and inspect their Langfuse traces. Confirm live T-shirt matching against the recent-order data and verify the source/error summaries. The local positive policy/model and manual browser paths remain open; 2.5 is not complete.
 
+### 2.5.2 Model migration — DeepSeek-R1 8B to Qwen3.5 9B
+
+- **Objective/outcome:** Use `qwen3.5:9b` as the single shared Ollama model for Customer Support request planning and response generation, with thinking explicitly disabled by default for both calls.
+- **Reason:** DeepSeek-R1 generated thousands of tokens and spent minutes reasoning on short planner requests. Direct native Ollama tests on Windows 0.40.26 continued to return a separate `thinking` field with `think=false`, including calls that reached a 128/512-token cap without visible content. Qwen3.5 9B direct CLI and API tests supplied by the user returned normal content with no thinking for `think=false`; the API test used two tokens for `OK`.
+- **Scope/tasks:** Keep the existing LangGraph planner, Pydantic schema, evidence rules, tools, and shared-model architecture. Configure planner and response thinking independently with `OLLAMA_PLANNER_REASONING` and `OLLAMA_RESPONSE_REASONING`. Keep `OLLAMA_CHAT_MODEL` configurable for rollback and add trace metadata for the configured model and per-operation modes.
+- **Dependencies:** Phase 2.5.1 and the user's local Qwen3.5 Ollama pull/test.
+- **Deliverables:** Migration code/configuration, regression tests that inspect outgoing `think` fields, `.env.example` and README updates, and [Phase 2.5.2 Model Migration](phase-2.5.2-model-migration.md) with evidence and completion gate.
+- **Acceptance:** Automated safeguards pass; on the user's Ollama runtime, both planner and response calls use Qwen3.5 9B and `think=false`, planner and response scenario matrices pass, UI behavior and evidence/tool use remain correct, and Langfuse records Qwen model and timing/token metrics. Compare with historical DeepSeek results and label the comparison as non-controlled unless scenarios and conditions are repeated.
+- **Verification:** Deterministic agent suite: **107 passed, 1 skipped**. ChatOllama request-construction tests verify `think=false` for planner and response and ensure the separate thinking channel is not exposed as response content. The direct Qwen runtime call from this workspace failed with `ConnectError`; user-supplied Qwen CLI and native API experiments succeeded. Application-level live planner/response, UI, and Langfuse checks remain pending.
+- **Status:** In progress; do not mark complete until required live checks and measured results are documented.
+
 ### 2.6 Evaluation
 
 - **Objective/outcome:** Establish repeatable evaluation of agent correctness independently of execution tracing.

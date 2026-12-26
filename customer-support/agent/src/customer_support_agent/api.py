@@ -20,7 +20,12 @@ from customer_support_agent.graph import (
     parse_policy_citations,
 )
 from customer_support_agent.responses import compose_planned_response
-from customer_support_agent.settings import AGENT_CHECKPOINT_PATH, OLLAMA_CHAT_MODEL
+from customer_support_agent.settings import (
+    AGENT_CHECKPOINT_PATH,
+    OLLAMA_CHAT_MODEL,
+    OLLAMA_PLANNER_REASONING,
+    OLLAMA_RESPONSE_REASONING,
+)
 from customer_support_agent.telemetry import (
     DEFAULT_SERVICE_NAME,
     close_langfuse_tracing,
@@ -174,6 +179,8 @@ def create_app(graph=None, checkpoint_path=AGENT_CHECKPOINT_PATH) -> FastAPI:
                 metadata={
                     "serviceName": os.environ.get("OTEL_SERVICE_NAME", DEFAULT_SERVICE_NAME),
                     "chatModel": OLLAMA_CHAT_MODEL,
+                    "plannerThinking": OLLAMA_PLANNER_REASONING,
+                    "responseThinking": OLLAMA_RESPONSE_REASONING,
                 },
             ) as root_observation:
                 with safe_session_context(str(thread_id)):

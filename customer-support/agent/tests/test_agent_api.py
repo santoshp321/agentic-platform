@@ -17,6 +17,7 @@ from customer_support_agent.api import (
 )
 from customer_support_agent.graph import collect_current_turn_evidence, create_graph
 from customer_support_agent import api as agent_api
+from customer_support_agent.settings import OLLAMA_CHAT_MODEL
 from planner_fixtures import structured, stub_model
 
 
@@ -88,7 +89,7 @@ def test_configured_trace_handler_is_passed_to_graph(tmp_path):
     assert response.status_code == 200
     assert graph.invocations[0][1]["callbacks"] == [handler]
     assert graph.invocations[0][1]["run_name"] == "langgraph-workflow"
-    assert graph.invocations[0][1]["metadata"]["ls_model_name"] == "deepseek-r1:8b"
+    assert graph.invocations[0][1]["metadata"]["ls_model_name"] == OLLAMA_CHAT_MODEL
 
 
 def test_trace_tool_request_summary_keeps_names_and_discards_arguments():

@@ -34,10 +34,10 @@ Python project for the read-only customer support agent and local return-policy 
 
 ## Run the agent API
 
-Start PostgreSQL and the Spring Boot backend first. The Spring application must be available at `http://localhost:8080` from the agent process. In WSL, export the Windows Ollama host in the same terminal as the agent command, as shown above. The default chat model is `deepseek-r1:8b`; pull it on Windows if needed:
+Start PostgreSQL and the Spring Boot backend first. The Spring application must be available at `http://localhost:8080` from the agent process. In WSL, export the Windows Ollama host in the same terminal as the agent command, as shown above. The default chat model is `qwen3.5:9b`; pull it on Windows if needed:
 
 ```powershell
-ollama pull deepseek-r1:8b
+ollama pull qwen3.5:9b
 ```
 
 Start FastAPI from this directory:
@@ -61,9 +61,10 @@ Configuration can be overridden with environment variables:
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `OLLAMA_HOST` | Ollama SDK local default | Ollama endpoint for chat and embedding models; set to the Windows host IP from WSL |
-| `OLLAMA_CHAT_MODEL` | `deepseek-r1:8b` | Local chat model |
+| `OLLAMA_CHAT_MODEL` | `qwen3.5:9b` | Shared local model for request planning and response generation; set `deepseek-r1:8b` to roll back |
 | `OLLAMA_PLANNER_NUM_PREDICT` | `512` | Maximum tokens for the planner call only; must be a positive integer |
-| `OLLAMA_PLANNER_REASONING` | `false` | Planner thinking mode: `false`, `true`, or `auto` (use the model default). Response-generation calls are not changed |
+| `OLLAMA_PLANNER_REASONING` | `false` | Planner thinking mode: `false`, `true`, or `auto` (use the model default) |
+| `OLLAMA_RESPONSE_REASONING` | `false` | Response-generation thinking mode, configured independently: `false`, `true`, or `auto` |
 | `LANGFUSE_PUBLIC_KEY` | Unset; tracing disabled | Langfuse project public key |
 | `LANGFUSE_SECRET_KEY` | Unset; tracing disabled | Langfuse project secret key; keep local and private |
 | `LANGFUSE_BASE_URL` | `https://us.cloud.langfuse.com` | Approved Langfuse Cloud US endpoint |
@@ -85,7 +86,7 @@ Each chat turn that reaches the chat handler creates a root **AGENT** observatio
 | `metadata.resourceAttributes.service.name` | `customer-support-agent` by default (`OTEL_SERVICE_NAME` overrides it) | Identifies which application emitted the trace when several services share a Langfuse project. |
 | Trace `environment` and `release` | `development` and `0.1.0` by default; configurable with `LANGFUSE_ENVIRONMENT` and `LANGFUSE_RELEASE` | Separates local, staging, and production runs and identifies the deployed revision. |
 | Root `input` | `messageProvided`, `messageLength`, `selectedOrderContextProvided`, `selectedOrderSource`, `pendingClarification`; in development, `redactedUserMessage` | Shows structured context in all environments and the redacted user question in development. |
-| Root `metadata` | `serviceName`, configured `chatModel` | Makes the emitting service and configured model visible on the request root. |
+| Root `metadata` | `serviceName`, configured `chatModel`, `plannerThinking`, `responseThinking` | Makes the emitting service, shared model, and independently configured thinking modes visible on the request root. These record application configuration; the outgoing-request integration test verifies the actual Ollama `think` fields. |
 | Root `output` | `answerProduced`, `selectedOrderContextUsed`, `selectedOrderSource`, `workflowOutcome`, `graphExecuted`, `modelCallCount`, `toolRequestCount`, `toolRequests`, `toolExecutionCount`, `toolExecutions`, `failureCategories`, `citationCount`, `needsHumanSupport`; in development, `redactedAssistantAnswer` | Shows the path taken and whether a tool was requested, executed, or returned an error. Failure categories distinguish Spring API, policy retrieval, model connection/model, and internal workflow failures. Tool entries contain only registered names and normalized outcomes. The redacted user-facing answer is included only in development. |
 | `ChatOllama` **GENERATION** observation | Configured model name and token usage when Ollama reports it; prompt and response are masked | Shows model/token activity and generation duration without sending full messages. |
 | `assistant`, `route`, `langgraph-workflow` observations | Step names and duration; payloads are masked | Shows whether time was spent in the model/assistant path and the overall graph. Tool names requested/executed are summarized on the root. |

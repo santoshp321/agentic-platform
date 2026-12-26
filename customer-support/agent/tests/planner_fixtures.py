@@ -50,6 +50,7 @@ class StubModel:
         self.response_calls = 0
         self.structured_include_raw = False
         self.response_inputs = []
+        self.response_invocations = []
         self.planner_inputs = []
         self.structured_schema = None
         self.structured_method = None
@@ -64,9 +65,10 @@ class StubModel:
         self.structured_include_raw = True
         return RunnableLambda(self.invoke_structured)
 
-    def invoke(self, messages):
+    def invoke(self, messages, **kwargs):
         self.response_calls += 1
         self.response_inputs = messages
+        self.response_invocations.append(kwargs)
         if self.response_error:
             raise self.response_error
         return AIMessage(content=self.response)

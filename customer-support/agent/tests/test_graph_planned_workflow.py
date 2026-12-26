@@ -9,6 +9,7 @@ from ollama import ResponseError
 
 from customer_support_agent.graph import create_graph
 from customer_support_agent.request_planning import SelectionProvenance
+from customer_support_agent.settings import OLLAMA_RESPONSE_REASONING
 from planner_fixtures import reference, structured, stub_model
 
 
@@ -307,6 +308,21 @@ def test_policy_generation_model_failure_keeps_business_results_and_policy_evide
     assert calls.count("retrieve_return_policy") == 1
     assert result["task_failures"]["policy"] == "model_connection"
     assert model.planner_calls == 1 and model.response_calls == 1
+    assert model.response_invocations == [{"reasoning": OLLAMA_RESPONSE_REASONING}]
+
+
+def test_policy_and_conversation_generation_use_independent_response_reasoning_setting():
+    query = "Explain the return policy and say hello."
+    graph, calls, _, model = _workflow(plans={query: structured("policy", "conversation")})
+
+    _invoke(graph, query)
+
+    assert calls == ["retrieve_return_policy"]
+    assert model.response_calls == 2
+    assert model.response_invocations == [
+        {"reasoning": OLLAMA_RESPONSE_REASONING},
+        {"reasoning": OLLAMA_RESPONSE_REASONING},
+    ]
 
 
 def test_selection_followup_reuses_provenance_and_verifies_current_list_not_old_facts():
